@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user settings and active business reference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Display name." },
+        "email": { "type": "string", "description": "Email address." },
+        "activeBusinessId": { "type": "string", "description": "Currently selected business ID." },
+        "preferredLanguage": { "type": "string", "enum": ["en", "hi"], "description": "UI language preference." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Isolated business entity with cash/bank balances and invoice counters.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "businessType": { "type": "string" },
+        "gstin": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "email": { "type": "string" },
+        "panNumber": { "type": "string" },
+        "tdsTcs": { "type": "string" },
+        "industryType": { "type": "string" },
+        "msmeNumber": { "type": "string" },
+        "website": { "type": "string" },
+        "extraDetails": { "type": "string" },
+        "financialYearClosed": { "type": "string" },
+        "logoBase64": { "type": "string" },
+        "cashBalance": { "type": "number" },
+        "totalBankBalance": { "type": "number" },
+        "saleInvoiceCounter": { "type": "integer" },
+        "purchaseInvoiceCounter": { "type": "integer" },
+        "saleInvoicePrefix": { "type": "string" },
+        "purchaseInvoicePrefix": { "type": "string" },
+        "defaultGstBill": { "type": "boolean" },
+        "defaultInterState": { "type": "boolean" },
+        "defaultPaperFormat": { "type": "string", "enum": ["A4", "THERMAL_80MM"] },
+        "defaultInvoiceTerms": { "type": "string" },
+        "showBankOnInvoice": { "type": "boolean" },
+        "showSignatureOnInvoice": { "type": "boolean" },
+        "invoiceThemeStyle": { "type": "string" },
+        "invoiceThemeColor": { "type": "string" },
+        "ewayBillEnabled": { "type": "boolean" },
+        "gspUsername": { "type": "string" },
+        "showPhoneOnInvoice": { "type": "boolean" },
+        "invoicePhone": { "type": "string" },
+        "showEmailOnInvoice": { "type": "boolean" },
+        "invoiceEmail": { "type": "string" },
+        "signatureText": { "type": "string" },
+        "signatureBase64": { "type": "string" },
+        "invoiceBankAccountId": { "type": "string" },
+        "paymentUpiId": { "type": "string" },
+        "discountType": { "type": "string", "enum": ["AFTER_TAX", "BEFORE_TAX"] },
+        "invoiceCustomFields": { "type": "string" },
+        "invoiceColumns": { "type": "string" },
+        "partyCustomFields": { "type": "string" },
+        "showPartyBalanceOnInvoice": { "type": "boolean" },
+        "showItemDescriptionOnInvoice": { "type": "boolean" },
+        "enableFreeQuantity": { "type": "boolean" },
+        "invoiceCurrency": { "type": "string", "enum": ["INR", "USD", "EUR", "AED"] },
+        "autoPrintOnSave": { "type": "boolean" },
+        "shareIncludePdf": { "type": "boolean" },
+        "shareIncludePaymentNote": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "cashBalance", "totalBankBalance", "saleInvoiceCounter", "purchaseInvoiceCounter", "createdAt", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Bank-wise account ledger under a business.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "bankName": { "type": "string" },
+        "accountLast4": { "type": "string" },
+        "ifsc": { "type": "string" },
+        "openingBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "bankName", "openingBalance", "currentBalance", "isDefault", "createdAt", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Strictly separated Customer (Debitor) or Seller/Supplier (Creditor).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "partyType": { "type": "string", "enum": ["CUSTOMER", "SUPPLIER"] },
+        "partyCode": { "type": "string" },
+        "name": { "type": "string" },
+        "contactPerson": { "type": "string" },
+        "businessName": { "type": "string" },
+        "mobile": { "type": "string" },
+        "whatsapp": { "type": "string" },
+        "address": { "type": "string" },
+        "gstin": { "type": "string" },
+        "openingBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "totalVolume": { "type": "number" },
+        "totalSettled": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "partyType", "partyCode", "name", "openingBalance", "currentBalance", "totalVolume", "totalSettled", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory item with weighted average cost and automatic stock tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "unit": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "avgCostPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "gstPercent": { "type": "number" },
+        "openingStock": { "type": "number" },
+        "currentStock": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "stockValue": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "code", "name", "category", "unit", "purchasePrice", "avgCostPrice", "salePrice", "gstPercent", "openingStock", "currentStock", "lowStockThreshold", "stockValue", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Sales or Purchase invoice with line items, GST breakdown, and COGS snapshot.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "invoiceType": { "type": "string", "enum": ["SALE", "PURCHASE"] },
+        "invoiceNumber": { "type": "string" },
+        "invoiceDateEpoch": { "type": "integer" },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "partyMobile": { "type": "string" },
+        "isGstBill": { "type": "boolean" },
+        "isInterState": { "type": "boolean" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "totalDiscount": { "type": "number" },
+        "totalGst": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "cogsTotal": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "BANK", "CREDIT"] },
+        "bankAccountId": { "type": "string" },
+        "source": { "type": "string", "enum": ["MANUAL", "AI_SCAN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "CANCELLED"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "invoiceType", "invoiceNumber", "invoiceDateEpoch", "partyId", "partyName", "isGstBill", "isInterState", "items", "subtotal", "totalDiscount", "totalGst", "grandTotal", "paidAmount", "remainingAmount", "cogsTotal", "paymentMode", "source", "status", "createdAt", "updatedAt"]
+    },
+    "TransactionRecord": {
+      "title": "TransactionRecord",
+      "description": "Unified financial ledger entry across sales, purchases, payments, receipts, expenses, and cash/bank transfers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "txType": { "type": "string", "enum": ["SALE", "PURCHASE", "PAYMENT", "RECEIPT", "EXPENSE", "CASH_IN", "CASH_OUT", "BANK_DEPOSIT", "BANK_WITHDRAWAL", "REVERSAL"] },
+        "referenceId": { "type": "string" },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "bankAccountId": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "BANK", "CREDIT"] },
+        "note": { "type": "string" },
+        "txDateEpoch": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "txType", "amount", "paymentMode", "txDateEpoch", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Stock audit log for every opening, purchase, sale, adjustment, and reversal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "movementType": { "type": "string", "enum": ["OPENING", "STOCK_IN", "STOCK_OUT", "ADJUSTMENT", "REVERSAL"] },
+        "quantityDelta": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "referenceId": { "type": "string" },
+        "note": { "type": "string" },
+        "movementDateEpoch": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "productId", "productName", "movementType", "quantityDelta", "unitCost", "balanceAfter", "movementDateEpoch", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense record categorized by type and payment mode.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "BANK"] },
+        "bankAccountId": { "type": "string" },
+        "note": { "type": "string" },
+        "expenseDateEpoch": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "category", "amount", "paymentMode", "expenseDateEpoch", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User settings and active business pointer."
+    },
+    "/users/{userId}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "User-owned isolated business entity."
+    },
+    "/users/{userId}/businesses/{businessId}/bankAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Bank accounts belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Customers and Sellers/Suppliers belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory items belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Sales and Purchase invoices belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/TransactionRecord" },
+      "description": "Ledger transactions belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Stock movement history belonging to a business."
+    },
+    "/users/{userId}/businesses/{businessId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Expense records belonging to a business."
+    }
+  }
+}

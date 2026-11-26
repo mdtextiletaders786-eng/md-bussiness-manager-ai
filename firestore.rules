@@ -1,0 +1,334 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidTimestampsOnCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function hasValidTimestampsOnUpdate(data) {
+      return data.createdAt == existing().createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function optString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             optString(data, 'email', 160) &&
+             optString(data, 'activeBusinessId', 128) &&
+             data.preferredLanguage in ['en', 'hi'];
+    }
+
+    function isValidBusiness(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.cashBalance is number &&
+             data.totalBankBalance is number &&
+             data.saleInvoiceCounter is int && data.saleInvoiceCounter >= 0 &&
+             data.purchaseInvoiceCounter is int && data.purchaseInvoiceCounter >= 0 &&
+             optString(data, 'gstin', 32) &&
+             optString(data, 'phone', 32) &&
+             optString(data, 'logoBase64', 150000) &&
+             optString(data, 'signatureBase64', 150000) &&
+             optString(data, 'saleInvoicePrefix', 16) &&
+             optString(data, 'purchaseInvoicePrefix', 16) &&
+             optString(data, 'defaultInvoiceTerms', 500) &&
+             optBool(data, 'defaultGstBill') &&
+             optBool(data, 'defaultInterState') &&
+             optBool(data, 'showBankOnInvoice') &&
+             optBool(data, 'showSignatureOnInvoice') &&
+             (!('defaultPaperFormat' in data) || data.defaultPaperFormat in ['A4', 'THERMAL_80MM']) &&
+             (!('discountType' in data) || data.discountType in ['AFTER_TAX', 'BEFORE_TAX']) &&
+             (!('invoiceCurrency' in data) || data.invoiceCurrency in ['INR', 'USD', 'EUR', 'AED']);
+    }
+
+    function isValidBankAccount(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100 &&
+             optString(data, 'accountLast4', 10) &&
+             optString(data, 'ifsc', 20) &&
+             data.openingBalance is number &&
+             data.currentBalance is number &&
+             data.isDefault is bool;
+    }
+
+    function isValidParty(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.partyType in ['CUSTOMER', 'SUPPLIER'] &&
+             data.partyCode is string && data.partyCode.size() >= 1 && data.partyCode.size() <= 40 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             optString(data, 'contactPerson', 120) &&
+             optString(data, 'businessName', 120) &&
+             optString(data, 'mobile', 32) &&
+             optString(data, 'whatsapp', 32) &&
+             optString(data, 'address', 300) &&
+             optString(data, 'gstin', 32) &&
+             data.openingBalance is number &&
+             data.currentBalance is number &&
+             data.totalVolume is number && data.totalVolume >= 0 &&
+             data.totalSettled is number && data.totalSettled >= 0 &&
+             optString(data, 'notes', 500);
+    }
+
+    function isValidProduct(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.code is string && data.code.size() >= 1 && data.code.size() <= 60 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+             data.purchasePrice is number && data.purchasePrice >= 0 &&
+             data.avgCostPrice is number && data.avgCostPrice >= 0 &&
+             data.salePrice is number && data.salePrice >= 0 &&
+             data.gstPercent is number && data.gstPercent >= 0 && data.gstPercent <= 100 &&
+             data.openingStock is number && data.openingStock >= 0 &&
+             data.currentStock is number && data.currentStock >= 0 &&
+             data.lowStockThreshold is number && data.lowStockThreshold >= 0 &&
+             data.stockValue is number && data.stockValue >= 0;
+    }
+
+    function isValidInvoice(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.invoiceType in ['SALE', 'PURCHASE'] &&
+             data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60 &&
+             data.invoiceDateEpoch is int && data.invoiceDateEpoch >= 0 &&
+             data.partyId is string && data.partyId.size() >= 1 && data.partyId.size() <= 128 &&
+             data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+             optString(data, 'partyMobile', 32) &&
+             data.isGstBill is bool &&
+             data.isInterState is bool &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+             data.subtotal is number && data.subtotal >= 0 &&
+             data.totalDiscount is number && data.totalDiscount >= 0 &&
+             data.totalGst is number && data.totalGst >= 0 &&
+             data.grandTotal is number && data.grandTotal >= 0 &&
+             data.paidAmount is number && data.paidAmount >= 0 &&
+             data.remainingAmount is number && data.remainingAmount >= 0 &&
+             data.cogsTotal is number && data.cogsTotal >= 0 &&
+             data.paymentMode in ['CASH', 'BANK', 'CREDIT'] &&
+             optString(data, 'bankAccountId', 128) &&
+             data.source in ['MANUAL', 'AI_SCAN'] &&
+             data.status in ['ACTIVE', 'CANCELLED'] &&
+             optString(data, 'notes', 500);
+    }
+
+    function isValidTransactionRecord(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.txType in ['SALE', 'PURCHASE', 'PAYMENT', 'RECEIPT', 'EXPENSE', 'CASH_IN', 'CASH_OUT', 'BANK_DEPOSIT', 'BANK_WITHDRAWAL', 'REVERSAL'] &&
+             optString(data, 'referenceId', 128) &&
+             optString(data, 'partyId', 128) &&
+             optString(data, 'partyName', 120) &&
+             optString(data, 'bankAccountId', 128) &&
+             optString(data, 'category', 80) &&
+             data.amount is number && data.amount >= 0 &&
+             data.paymentMode in ['CASH', 'BANK', 'CREDIT'] &&
+             optString(data, 'note', 500) &&
+             data.txDateEpoch is int && data.txDateEpoch >= 0;
+    }
+
+    function isValidStockMovement(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140 &&
+             data.movementType in ['OPENING', 'STOCK_IN', 'STOCK_OUT', 'ADJUSTMENT', 'REVERSAL'] &&
+             data.quantityDelta is number &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.balanceAfter is number && data.balanceAfter >= 0 &&
+             optString(data, 'referenceId', 128) &&
+             optString(data, 'note', 300) &&
+             data.movementDateEpoch is int && data.movementDateEpoch >= 0;
+    }
+
+    function isValidExpense(data, userId, businessId) {
+      return data.userId == userId &&
+             data.businessId == businessId &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             data.amount is number && data.amount > 0 &&
+             data.paymentMode in ['CASH', 'BANK'] &&
+             optString(data, 'bankAccountId', 128) &&
+             optString(data, 'note', 500) &&
+             data.expenseDateEpoch is int && data.expenseDateEpoch >= 0;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'activeBusinessId', 'preferredLanguage', 'createdAt', 'updatedAt']) &&
+                       hasValidTimestampsOnCreate(incoming()) &&
+                       isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       hasValidTimestampsOnUpdate(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeBusinessId', 'preferredLanguage', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /businesses/{businessId} {
+        allow get: if isOwner(userId) && isValidId(businessId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(businessId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'cashBalance', 'totalBankBalance', 'saleInvoiceCounter', 'purchaseInvoiceCounter', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'businessType', 'gstin', 'phone', 'address', 'email', 'panNumber', 'tdsTcs', 'industryType', 'msmeNumber', 'website', 'extraDetails', 'financialYearClosed', 'logoBase64', 'cashBalance', 'totalBankBalance', 'saleInvoiceCounter', 'purchaseInvoiceCounter', 'saleInvoicePrefix', 'purchaseInvoicePrefix', 'defaultGstBill', 'defaultInterState', 'defaultPaperFormat', 'defaultInvoiceTerms', 'showBankOnInvoice', 'showSignatureOnInvoice', 'invoiceThemeStyle', 'invoiceThemeColor', 'ewayBillEnabled', 'gspUsername', 'showPhoneOnInvoice', 'invoicePhone', 'showEmailOnInvoice', 'invoiceEmail', 'signatureText', 'signatureBase64', 'invoiceBankAccountId', 'paymentUpiId', 'discountType', 'invoiceCustomFields', 'invoiceColumns', 'partyCustomFields', 'showPartyBalanceOnInvoice', 'showItemDescriptionOnInvoice', 'enableFreeQuantity', 'invoiceCurrency', 'autoPrintOnSave', 'shareIncludePdf', 'shareIncludePaymentNote', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidBusiness(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(businessId) &&
+                         isValidBusiness(incoming(), userId) &&
+                         hasValidTimestampsOnUpdate(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'businessType', 'gstin', 'phone', 'address', 'email', 'panNumber', 'tdsTcs', 'industryType', 'msmeNumber', 'website', 'extraDetails', 'financialYearClosed', 'logoBase64', 'cashBalance', 'totalBankBalance', 'saleInvoiceCounter', 'purchaseInvoiceCounter', 'saleInvoicePrefix', 'purchaseInvoicePrefix', 'defaultGstBill', 'defaultInterState', 'defaultPaperFormat', 'defaultInvoiceTerms', 'showBankOnInvoice', 'showSignatureOnInvoice', 'invoiceThemeStyle', 'invoiceThemeColor', 'ewayBillEnabled', 'gspUsername', 'showPhoneOnInvoice', 'invoicePhone', 'showEmailOnInvoice', 'invoiceEmail', 'signatureText', 'signatureBase64', 'invoiceBankAccountId', 'paymentUpiId', 'discountType', 'invoiceCustomFields', 'invoiceColumns', 'partyCustomFields', 'showPartyBalanceOnInvoice', 'showItemDescriptionOnInvoice', 'enableFreeQuantity', 'invoiceCurrency', 'autoPrintOnSave', 'shareIncludePdf', 'shareIncludePaymentNote', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(businessId);
+
+        match /bankAccounts/{accountId} {
+          allow get: if isOwner(userId) && isValidId(accountId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(accountId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'bankName', 'openingBalance', 'currentBalance', 'isDefault', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'bankName', 'accountLast4', 'ifsc', 'openingBalance', 'currentBalance', 'isDefault', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidBankAccount(incoming(), userId, businessId);
+          allow update: if isOwner(userId) && isValidId(accountId) &&
+                           isValidBankAccount(incoming(), userId, businessId) &&
+                           hasValidTimestampsOnUpdate(incoming()) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['bankName', 'accountLast4', 'ifsc', 'currentBalance', 'isDefault', 'updatedAt']);
+          allow delete: if isOwner(userId) && isValidId(accountId);
+        }
+
+        match /parties/{partyId} {
+          allow get: if isOwner(userId) && isValidId(partyId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(partyId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'partyType', 'partyCode', 'name', 'openingBalance', 'currentBalance', 'totalVolume', 'totalSettled', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'partyType', 'partyCode', 'name', 'contactPerson', 'businessName', 'mobile', 'whatsapp', 'address', 'gstin', 'openingBalance', 'currentBalance', 'totalVolume', 'totalSettled', 'notes', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidParty(incoming(), userId, businessId);
+          allow update: if isOwner(userId) && isValidId(partyId) &&
+                           isValidParty(incoming(), userId, businessId) &&
+                           hasValidTimestampsOnUpdate(incoming()) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().partyType == existing().partyType &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'businessName', 'mobile', 'whatsapp', 'address', 'gstin', 'openingBalance', 'currentBalance', 'totalVolume', 'totalSettled', 'notes', 'updatedAt']);
+          allow delete: if isOwner(userId) && isValidId(partyId);
+        }
+
+        match /products/{productId} {
+          allow get: if isOwner(userId) && isValidId(productId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(productId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'code', 'name', 'category', 'unit', 'purchasePrice', 'avgCostPrice', 'salePrice', 'gstPercent', 'openingStock', 'currentStock', 'lowStockThreshold', 'stockValue', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'code', 'name', 'category', 'unit', 'purchasePrice', 'avgCostPrice', 'salePrice', 'gstPercent', 'openingStock', 'currentStock', 'lowStockThreshold', 'stockValue', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidProduct(incoming(), userId, businessId);
+          allow update: if isOwner(userId) && isValidId(productId) &&
+                           isValidProduct(incoming(), userId, businessId) &&
+                           hasValidTimestampsOnUpdate(incoming()) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'category', 'unit', 'purchasePrice', 'avgCostPrice', 'salePrice', 'gstPercent', 'currentStock', 'lowStockThreshold', 'stockValue', 'updatedAt']);
+          allow delete: if isOwner(userId) && isValidId(productId);
+        }
+
+        match /invoices/{invoiceId} {
+          allow get: if isOwner(userId) && isValidId(invoiceId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(invoiceId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'invoiceType', 'invoiceNumber', 'invoiceDateEpoch', 'partyId', 'partyName', 'isGstBill', 'isInterState', 'items', 'subtotal', 'totalDiscount', 'totalGst', 'grandTotal', 'paidAmount', 'remainingAmount', 'cogsTotal', 'paymentMode', 'source', 'status', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'invoiceType', 'invoiceNumber', 'invoiceDateEpoch', 'partyId', 'partyName', 'partyMobile', 'isGstBill', 'isInterState', 'items', 'subtotal', 'totalDiscount', 'totalGst', 'grandTotal', 'paidAmount', 'remainingAmount', 'cogsTotal', 'paymentMode', 'bankAccountId', 'source', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidInvoice(incoming(), userId, businessId);
+          allow update: if isOwner(userId) && isValidId(invoiceId) &&
+                           isValidInvoice(incoming(), userId, businessId) &&
+                           hasValidTimestampsOnUpdate(incoming()) &&
+                           existing().status == 'ACTIVE' &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().invoiceType == existing().invoiceType &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remainingAmount', 'notes', 'updatedAt'])
+                           );
+          allow delete: if false;
+        }
+
+        match /transactions/{txId} {
+          allow get: if isOwner(userId) && isValidId(txId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(txId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'txType', 'amount', 'paymentMode', 'txDateEpoch', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'txType', 'referenceId', 'partyId', 'partyName', 'bankAccountId', 'category', 'amount', 'paymentMode', 'note', 'txDateEpoch', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidTransactionRecord(incoming(), userId, businessId);
+          allow update: if false;
+          allow delete: if false;
+        }
+
+        match /stockMovements/{movementId} {
+          allow get: if isOwner(userId) && isValidId(movementId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(movementId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'productId', 'productName', 'movementType', 'quantityDelta', 'unitCost', 'balanceAfter', 'movementDateEpoch', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'productId', 'productName', 'movementType', 'quantityDelta', 'unitCost', 'balanceAfter', 'referenceId', 'note', 'movementDateEpoch', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidStockMovement(incoming(), userId, businessId);
+          allow update: if false;
+          allow delete: if false;
+        }
+
+        match /expenses/{expenseId} {
+          allow get: if isOwner(userId) && isValidId(expenseId);
+          allow list: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidId(expenseId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'category', 'amount', 'paymentMode', 'expenseDateEpoch', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'category', 'amount', 'paymentMode', 'bankAccountId', 'note', 'expenseDateEpoch', 'createdAt', 'updatedAt']) &&
+                           hasValidTimestampsOnCreate(incoming()) &&
+                           isValidExpense(incoming(), userId, businessId);
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MD Business Manager",
+  "description": "Indian business management, GST billing, AI invoice scanner, automatic stock, party ledger, and accounting app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

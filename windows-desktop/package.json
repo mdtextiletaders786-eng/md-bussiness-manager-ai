@@ -1,0 +1,70 @@
+{
+  "name": "md-business-manager-desktop",
+  "productName": "MD Business Manager",
+  "version": "1.0.0",
+  "description": "Cross-platform Windows Desktop companion for MD Business Manager with real-time Firebase Auth & Firestore cloud sync.",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite --port 5173",
+    "build:renderer": "vite build",
+    "start": "npm run build:renderer && electron .",
+    "test": "node --test tests/accounting.test.mjs",
+    "dist:win": "npm run build:renderer && electron-builder --win nsis portable",
+    "dist:win-exe": "npm run build:renderer && electron-builder --win nsis",
+    "dist:win-msix": "npm run build:renderer && electron-builder --win appx"
+  },
+  "dependencies": {
+    "firebase": "^11.4.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.2.0"
+  },
+  "build": {
+    "appId": "com.aistudio.mdbusiness.krmvxq",
+    "productName": "MD Business Manager",
+    "copyright": "Copyright © 2026 MD Business Manager",
+    "directories": {
+      "output": "dist-installer",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "dist-renderer/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MD Business Manager",
+      "uninstallDisplayName": "MD Business Manager"
+    },
+    "appx": {
+      "identityName": "MDBusinessManager.Desktop",
+      "publisherDisplayName": "MD Business Manager",
+      "applicationId": "MDBusinessManager"
+    }
+  }
+}
