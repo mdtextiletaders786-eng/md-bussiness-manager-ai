@@ -1,13 +1,7 @@
 package com.example.ui.auth
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.util.Log
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,10 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -30,190 +24,47 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Business
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.model.AppLanguage
 import com.example.ui.i18n.stringsFor
+import com.example.ui.theme.MdEmerald
+import com.example.ui.theme.MdEmeraldBg
 import com.example.ui.theme.MdNavy
 import com.example.ui.theme.MdRoyalBlue
 import com.example.ui.theme.MdSkyWaveLight
 import com.example.ui.theme.MdSkyWaveMid
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-import com.google.firebase.Firebase
-import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.auth
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-fun attemptAutoSignIn(
-    context: Context,
-    credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
-    onUnauthenticated: () -> Unit,
-    scope: CoroutineScope
-) {
-    if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
-        return
-    }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onUnauthenticated()
-        return
-    }
-
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-
-    val request = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
-
-    scope.launch {
-        try {
-            val activity = context.findActivity()
-            if (activity == null) {
-                onUnauthenticated()
-                return@launch
-            }
-            val result = credentialManager.getCredential(activity, request)
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
-                Firebase.auth.signInWithCredential(authCredential).await()
-                onAuthSuccess()
-            } else {
-                onUnauthenticated()
-            }
-        } catch (_: NoCredentialException) {
-            onUnauthenticated()
-        } catch (_: Exception) {
-            onUnauthenticated()
-        }
-    }
-}
-
-fun onGoogleSignInClicked(
-    context: Context,
-    credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
-) {
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
-        return
-    }
-
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-
-    scope.launch {
-        try {
-            val activity = context.findActivity() ?: throw IllegalStateException("Activity context required")
-            val result = credentialManager.getCredential(activity, request)
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
-                Firebase.auth.signInWithCredential(authCredential).await()
-                onAuthSuccess()
-            } else {
-                onAuthError("Unexpected credential type")
-            }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google credentials available on device: ${e.message}", e)
-            onAuthError("No Google account found on this device. Please sign in to Google on the device first.")
-        } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed")
-        }
-    }
-}
-
-fun signOutUser(
-    credentialManager: CredentialManager,
-    scope: CoroutineScope,
-    onSignOutComplete: () -> Unit = {}
-) {
-    scope.launch {
-        withContext(NonCancellable) {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
-            } finally {
-                Firebase.auth.signOut()
-                onSignOutComplete()
-            }
-        }
-    }
-}
 
 @Composable
 fun WelcomeScreen(
@@ -320,10 +171,10 @@ fun WelcomeScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.CloudDone, contentDescription = null, tint = MdRoyalBlue, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Security, contentDescription = null, tint = MdRoyalBlue, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (language == AppLanguage.HI) "GST बिलिंग • AI स्कैनर • ऑटो स्टॉक" else "GST Billing • AI Scanner • Auto Stock & P&L",
+                        text = if (language == AppLanguage.HI) "100% ऑफ़लाइन • सुरक्षित मोबाइल फ़ोल्डर लॉक" else "100% Offline • Encrypted Mobile Vault",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MdNavy,
                         fontWeight = FontWeight.Medium
@@ -354,200 +205,13 @@ fun WelcomeScreen(
 }
 
 @Composable
-fun LoginScreen(
-    language: AppLanguage,
-    onToggleLanguage: () -> Unit,
-    onBackToWelcome: () -> Unit,
-    onAuthSuccess: () -> Unit
-) {
-    val strings = stringsFor(language)
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
-
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showSetupGuide by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        delay(250L)
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 480.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onBackToWelcome) {
-                    Text(if (language == AppLanguage.HI) "← वापस" else "← Welcome")
-                }
-                FilledTonalButton(onClick = onToggleLanguage) {
-                    Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(language.label)
-                }
-            }
-
-            Spacer(Modifier.height(24.dp))
-
-            Image(
-                painter = painterResource(id = R.drawable.md_logo),
-                contentDescription = "MD Business Manager Logo",
-                modifier = Modifier.height(100.dp),
-                contentScale = ContentScale.Fit
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            Text(
-                text = strings.appTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = strings.loginSubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(Modifier.height(28.dp))
-
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        text = if (language == AppLanguage.HI) "सुरक्षित बिजनेस लॉगिन / साइनअप" else "Secure Business Sign-In / Sign-Up",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
-                    Button(
-                        onClick = {
-                            errorMessage = null
-                            isLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = { isLoading = false }
-                            )
-                        },
-                        enabled = !isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("google_sign_in_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MdRoyalBlue)
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(strings.continueWithGoogle, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-
-                    if (errorMessage != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = MaterialTheme.shapes.small
-                        ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    Card(
-                        onClick = { showSetupGuide = !showSetupGuide },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = if (language == AppLanguage.HI) "मोबाइल OTP व अन्य लॉगिन जानकारी" else "Google, Mobile OTP & Email Info",
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                }
-                                Icon(
-                                    if (showSetupGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null
-                                )
-                            }
-                            AnimatedVisibility(visible = showSetupGuide) {
-                                Text(
-                                    text = strings.authProviderNote,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun BusinessSetupScreen(
     language: AppLanguage,
     isBusy: Boolean,
     isSecondaryBusiness: Boolean = false,
+    isRecoveringCloud: Boolean = false,
+    previousCloudEmail: String? = null,
+    onRecoverCloudData: ((forceAccountPicker: Boolean) -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
     onCreateBusiness: (
         name: String,
@@ -599,6 +263,77 @@ fun BusinessSetupScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (!isSecondaryBusiness && onRecoverCloudData != null) {
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    color = MdEmeraldBg,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MdEmerald)
+                            Text(
+                                text = if (language == AppLanguage.HI) "पुराना डेटा वापस लाएं (1-टैप)" else "Restore Your Previous Data",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MdNavy
+                            )
+                        }
+                        Text(
+                            text = if (language == AppLanguage.HI) {
+                                "पहले आपका डेटा Google अकाउंट में सेव था, इसलिए नया ऑफ़लाइन फ़ोल्डर खाली दिख रहा है। एक बार क्लिक करके सारा पुराना डेटा मोबाइल फ़ोल्डर में वापस लाएं।"
+                            } else {
+                                "Your earlier data was saved in your Google account. Tap once to move all your old bills, parties & stock into your offline mobile folder."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF334155)
+                        )
+                        Button(
+                            onClick = { onRecoverCloudData(false) },
+                            enabled = !isRecoveringCloud && !isBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("recover_cloud_data_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MdEmerald)
+                        ) {
+                            if (isRecoveringCloud) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (language == AppLanguage.HI) "डेटा वापस लाया जा रहा है..." else "Restoring Old Data...")
+                            } else {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (!previousCloudEmail.isNullOrBlank()) {
+                                        if (language == AppLanguage.HI) "डेटा वापस लाएं ($previousCloudEmail)" else "Restore from $previousCloudEmail"
+                                    } else {
+                                        if (language == AppLanguage.HI) "Google अकाउंट से पुराना डेटा वापस लाएं" else "Restore Old Data from Google Account"
+                                    }
+                                )
+                            }
+                        }
+                        if (!previousCloudEmail.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { onRecoverCloudData(true) },
+                                enabled = !isRecoveringCloud && !isBusy,
+                                modifier = Modifier.fillMaxWidth().height(44.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (language == AppLanguage.HI) "दूसरे Google अकाउंट से वापस लाएं" else "Choose a Different Google Account")
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(16.dp))
 

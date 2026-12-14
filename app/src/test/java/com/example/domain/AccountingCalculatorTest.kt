@@ -75,6 +75,18 @@ class AccountingCalculatorTest {
             incomingUnitCost = 200.0
         )
         assertEquals(100.0, unchanged, 0.01)
+
+        // Adding 5 units for ₹900 total (₹180/unit) to existing 10 units @ ₹100 -> 15 units @ ₹126.67
+        val unitFromTotal = AccountingCalculator.round2(900.0 / 5.0)
+        assertEquals(180.0, unitFromTotal, 0.01)
+        val updatedAvg = AccountingCalculator.computeNewWeightedAverageCost(
+            existingQty = 10.0,
+            existingAvgCost = 100.0,
+            incomingQty = 5.0,
+            incomingUnitCost = unitFromTotal
+        )
+        assertEquals(126.67, updatedAvg, 0.01)
+        assertEquals(1900.05, AccountingCalculator.round2(15.0 * updatedAvg), 0.01)
     }
 
     @Test

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -60,6 +61,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -81,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -588,6 +592,7 @@ private fun ScannerReviewScreen(
     var showPartyHeaderEditor by remember { mutableStateOf(false) }
     var expandedLineIdx by remember { mutableIntStateOf(-1) }
     var showPaymentEditor by remember { mutableStateOf(false) }
+    var showScanDatePicker by remember { mutableStateOf(false) }
 
     val editHeaderVisible = isEditingAll || showPartyHeaderEditor
 
@@ -894,6 +899,14 @@ private fun ScannerReviewScreen(
                                 value = draft.invoiceDateText.ifBlank { FormatUtils.formatDate(draft.invoiceDateEpoch) },
                                 onValueChange = { v -> onUpdateDraft { it.copy(invoiceDateText = v) } },
                                 label = { Text("Date") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showScanDatePicker = true },
+                                        modifier = Modifier.testTag("scan_invoice_date_picker_btn")
+                                    ) {
+                                        Icon(Icons.Default.CalendarToday, contentDescription = "Pick Invoice Date")
+                                    }
+                                },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
                             )
@@ -1366,6 +1379,39 @@ private fun ScannerReviewScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showScanDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = FormatUtils.localEpochToUtcDateMillis(draft.invoiceDateEpoch)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showScanDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { picked ->
+                            val localEpoch = FormatUtils.utcDateMillisToLocalMidday(picked)
+                            onUpdateDraft {
+                                it.copy(
+                                    invoiceDateEpoch = localEpoch,
+                                    invoiceDateText = FormatUtils.formatDate(localEpoch)
+                                )
+                            }
+                        }
+                        showScanDatePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_scan_date_btn")
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScanDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }

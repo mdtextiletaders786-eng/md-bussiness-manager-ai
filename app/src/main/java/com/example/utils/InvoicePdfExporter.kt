@@ -73,6 +73,38 @@ object FormatUtils {
     fun formatDateTime(epochMillis: Long): String =
         SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH).format(Date(epochMillis))
 
+    fun localEpochToUtcDateMillis(localEpochMillis: Long): Long {
+        val local = java.util.Calendar.getInstance()
+        local.timeInMillis = if (localEpochMillis > 0L) localEpochMillis else System.currentTimeMillis()
+        val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        utc.clear()
+        utc.set(
+            local.get(java.util.Calendar.YEAR),
+            local.get(java.util.Calendar.MONTH),
+            local.get(java.util.Calendar.DAY_OF_MONTH),
+            0,
+            0,
+            0
+        )
+        return utc.timeInMillis
+    }
+
+    fun utcDateMillisToLocalMidday(utcMillis: Long): Long {
+        val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        utc.timeInMillis = utcMillis
+        val local = java.util.Calendar.getInstance()
+        local.clear()
+        local.set(
+            utc.get(java.util.Calendar.YEAR),
+            utc.get(java.util.Calendar.MONTH),
+            utc.get(java.util.Calendar.DAY_OF_MONTH),
+            12,
+            0,
+            0
+        )
+        return local.timeInMillis
+    }
+
     fun numberToIndianWords(amount: Double, currencyCode: String = "INR"): String {
         val safe = if (amount < 0.0) 0.0 else amount
         val paise = ((safe - safe.toLong()) * 100.0).roundToLong().toInt()

@@ -1,6 +1,8 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -29,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,26 +40,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.AiBillScannerRepository
-import com.example.data.firebase.BusinessRepository
+import com.example.data.firebase.CloudRecoveryHelper
 import com.example.data.firebase.configureAppCheck
+import com.example.data.local.AppLockManager
+import com.example.data.local.LocalEncryptedVaultRepository
 import com.example.data.model.AppLanguage
 import com.example.data.model.InvoiceType
 import com.example.data.model.PartyType
 import com.example.data.model.TransactionType
 import com.example.data.model.UiState
+import com.example.ui.auth.AppLockMode
+import com.example.ui.auth.AppLockScreen
 import com.example.ui.auth.BusinessSetupScreen
-import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.WelcomeScreen
-import com.example.ui.auth.signOutUser
 import com.example.ui.billing.InvoiceBuilderScreen
 import com.example.ui.billing.InvoiceListScreen
 import com.example.ui.billing.InvoiceSettingsScreen
@@ -77,13 +82,11 @@ import com.example.ui.reports.ExpensesScreen
 import com.example.ui.reports.ProfitLossScreen
 import com.example.ui.reports.QuickPaymentOrReceiptDialog
 import com.example.ui.scanner.AiBillScannerScreen
+import com.example.ui.settings.VaultSecurityScreen
 import com.example.ui.stock.StockScreen
 import com.example.ui.theme.MDBusinessManagerTheme
 import com.example.ui.viewmodel.BusinessViewModel
 import com.example.ui.viewmodel.UiEvent
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 const val ROUTE_DASHBOARD = "dashboard"
@@ -104,6 +107,27 @@ const val ROUTE_EXPENSES = "expenses"
 const val ROUTE_ADD_BUSINESS = "add_business"
 const val ROUTE_BUSINESS_PROFILE = "business_profile"
 const val ROUTE_INVOICE_SETTINGS = "invoice_settings"
+const val ROUTE_EDIT_INVOICE = "edit_invoice"
+const val ROUTE_VAULT_SECURITY = "vault_security"
+const val ROUTE_CHANGE_PIN = "change_pin"
+
+private object LocalVaultProvider {
+    @Volatile
+    private var repo: LocalEncryptedVaultRepository? = null
+
+    @Volatile
+    private var lockManager: AppLockManager? = null
+
+    fun getRepository(context: Context): LocalEncryptedVaultRepository =
+        repo ?: synchronized(this) {
+            repo ?: LocalEncryptedVaultRepository(context.applicationContext).also { repo = it }
+        }
+
+    fun getLockManager(context: Context): AppLockManager =
+        lockManager ?: synchronized(this) {
+            lockManager ?: AppLockManager(context.applicationContext).also { lockManager = it }
+        }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,13 +143,31 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        // Configure App Check before any AI or Firestore ViewModels are instantiated
+        // Optional App Check only if user explicitly invokes AI Bill Scanner
         configureAppCheck(applicationContext, intent)
 
+        val appLockManager = LocalVaultProvider.getLockManager(applicationContext)
+
         setContent {
+            val lockState by appLockManager.state.collectAsStateWithLifecycle()
+
+            LaunchedEffect(lockState.screenShieldEnabled) {
+                if (lockState.screenShieldEnabled) {
+                    window.setFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE,
+                        WindowManager.LayoutParams.FLAG_SECURE
+                    )
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             MDBusinessManagerTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    AppNavigation()
+                    AppNavigation(
+                        appLockManager = appLockManager,
+                        isChangingConfigurationsProvider = { isChangingConfigurations }
+                    )
                 }
             }
         }
@@ -133,26 +175,44 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppNavigation() {
-    val auth = remember { Firebase.auth }
-    var currentUser by remember { mutableStateOf(auth.currentUser) }
-    var showWelcome by rememberSaveable { mutableStateOf(true) }
+fun AppNavigation(
+    appLockManager: AppLockManager,
+    isChangingConfigurationsProvider: () -> Boolean = { false }
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lockState by appLockManager.state.collectAsStateWithLifecycle()
+
+    var showWelcome by rememberSaveable { mutableStateOf(!lockState.hasPinConfigured) }
     var preAuthLanguage by rememberSaveable { mutableStateOf(AppLanguage.EN) }
 
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    DisposableEffect(auth) {
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            currentUser = firebaseAuth.currentUser
+    DisposableEffect(lifecycleOwner, appLockManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !isChangingConfigurationsProvider()) {
+                appLockManager.onAppBackgrounded()
+            }
         }
-        auth.addAuthStateListener(listener)
-        onDispose { auth.removeAuthStateListener(listener) }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val user = currentUser
-    if (user == null) {
+    val viewModel: BusinessViewModel = viewModel(
+        key = LocalEncryptedVaultRepository.LOCAL_OWNER_UID,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                BusinessViewModel(
+                    repository = LocalVaultProvider.getRepository(app.applicationContext),
+                    scannerRepository = AiBillScannerRepository(),
+                    currentUserId = LocalEncryptedVaultRepository.LOCAL_OWNER_UID
+                )
+            }
+        }
+    )
+
+    val persistedLanguage by viewModel.language.collectAsStateWithLifecycle()
+
+    if (!lockState.hasPinConfigured) {
         if (showWelcome) {
             WelcomeScreen(
                 language = preAuthLanguage,
@@ -162,58 +222,58 @@ fun AppNavigation() {
                 onGetStarted = { showWelcome = false }
             )
         } else {
-            LoginScreen(
+            AppLockScreen(
+                mode = AppLockMode.SETUP_PIN,
                 language = preAuthLanguage,
+                lockState = lockState,
                 onToggleLanguage = {
                     preAuthLanguage = if (preAuthLanguage == AppLanguage.EN) AppLanguage.HI else AppLanguage.EN
                 },
-                onBackToWelcome = { showWelcome = true },
-                onAuthSuccess = { currentUser = auth.currentUser }
+                onSetupPin = { pin ->
+                    appLockManager.setupPin(pin)
+                    viewModel.initializeUserSession("Business Owner", "")
+                    viewModel.setLanguage(preAuthLanguage)
+                },
+                onCancel = { showWelcome = true }
             )
         }
-    } else {
-        key(user.uid) {
-            val viewModel: BusinessViewModel = viewModel(
-                key = user.uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY])
-                        BusinessViewModel(
-                            repository = BusinessRepository(app.applicationContext),
-                            scannerRepository = AiBillScannerRepository(),
-                            currentUserId = user.uid
-                        )
-                    }
-                }
-            )
-            LaunchedEffect(user.uid) {
-                viewModel.initializeUserSession(
-                    displayName = user.displayName.orEmpty(),
-                    email = user.email.orEmpty()
-                )
-            }
-            AuthenticatedAppRoot(
-                viewModel = viewModel,
-                onLogout = {
-                    signOutUser(credentialManager, scope) {
-                        showWelcome = true
-                    }
-                }
-            )
-        }
+        return
     }
+
+    if (lockState.isLockEnabled && !lockState.isUnlocked) {
+        AppLockScreen(
+            mode = AppLockMode.UNLOCK,
+            language = persistedLanguage,
+            lockState = lockState,
+            onToggleLanguage = { viewModel.toggleLanguage() },
+            onVerifyPin = { pin -> appLockManager.verifyAndUnlock(pin) },
+            onDeviceCredentialSuccess = { appLockManager.unlockWithDeviceCredential() }
+        )
+        return
+    }
+
+    LaunchedEffect(LocalEncryptedVaultRepository.LOCAL_OWNER_UID) {
+        viewModel.initializeUserSession("Business Owner", "")
+    }
+
+    AuthenticatedAppRoot(
+        viewModel = viewModel,
+        appLockManager = appLockManager
+    )
 }
 
 @Composable
 private fun AuthenticatedAppRoot(
     viewModel: BusinessViewModel,
-    onLogout: () -> Unit
+    appLockManager: AppLockManager
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val language by viewModel.language.collectAsStateWithLifecycle()
+    val lockState by appLockManager.state.collectAsStateWithLifecycle()
+    val vaultStats by viewModel.vaultStats.collectAsStateWithLifecycle()
     val businessesState by viewModel.businessesState.collectAsStateWithLifecycle()
     val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val bankAccounts by viewModel.bankAccounts.collectAsStateWithLifecycle()
@@ -229,12 +289,17 @@ private fun AuthenticatedAppRoot(
     val profitLoss by viewModel.profitLossReport.collectAsStateWithLifecycle()
     val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isRecoveringCloud by viewModel.isRecoveringCloud.collectAsStateWithLifecycle()
+    val previousCloudEmail = remember(isRecoveringCloud) { CloudRecoveryHelper.currentPreviousAccountEmail() }
 
     var currentRoute by rememberSaveable { mutableStateOf(ROUTE_DASHBOARD) }
     var reportsReturnRoute by rememberSaveable { mutableStateOf(ROUTE_MORE) }
     var profileReturnRoute by rememberSaveable { mutableStateOf(ROUTE_DASHBOARD) }
+    var securityReturnRoute by rememberSaveable { mutableStateOf(ROUTE_MORE) }
     var scannerReturnRoute by rememberSaveable { mutableStateOf(ROUTE_DASHBOARD) }
     var scannerInitialType by rememberSaveable { mutableStateOf(InvoiceType.PURCHASE) }
+    var editingInvoiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editInvoiceReturnRoute by rememberSaveable { mutableStateOf(ROUTE_SALES_LIST) }
     var showPaymentDialog by remember { mutableStateOf(false) }
     var showReceiptDialog by remember { mutableStateOf(false) }
     var showExpenseDialog by remember { mutableStateOf(false) }
@@ -271,7 +336,7 @@ private fun AuthenticatedAppRoot(
             when (event) {
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
                 is UiEvent.InvoiceSaved -> {
-                    snackbarHostState.showSnackbar("${event.invoiceType.name} Invoice saved & synced!")
+                    snackbarHostState.showSnackbar("${event.invoiceType.name} Invoice saved securely to mobile folder!")
                 }
             }
         }
@@ -297,7 +362,7 @@ private fun AuthenticatedAppRoot(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Error loading business: ${state.message}")
+                Text("Error loading business vault: ${state.message}")
             }
             return
         }
@@ -306,17 +371,32 @@ private fun AuthenticatedAppRoot(
                 if (currentRoute == ROUTE_ADD_BUSINESS) {
                     BackHandler { currentRoute = ROUTE_DASHBOARD }
                 }
-                BusinessSetupScreen(
-                    language = language,
-                    isBusy = isBusy,
-                    isSecondaryBusiness = state.data.isNotEmpty(),
-                    onCancel = if (state.data.isNotEmpty()) { { currentRoute = ROUTE_DASHBOARD } } else null,
-                    onCreateBusiness = { name, type, gstin, phone, address, cash, bankName, bankBal ->
-                        viewModel.createBusiness(name, type, gstin, phone, address, cash, bankName, bankBal) {
-                            currentRoute = ROUTE_DASHBOARD
+                Box(modifier = Modifier.fillMaxSize()) {
+                    BusinessSetupScreen(
+                        language = language,
+                        isBusy = isBusy,
+                        isSecondaryBusiness = state.data.isNotEmpty(),
+                        isRecoveringCloud = isRecoveringCloud,
+                        previousCloudEmail = previousCloudEmail,
+                        onRecoverCloudData = { forcePicker ->
+                            viewModel.recoverOldCloudData(
+                                context = context,
+                                forceAccountPicker = forcePicker,
+                                onComplete = { currentRoute = ROUTE_DASHBOARD }
+                            )
+                        },
+                        onCancel = if (state.data.isNotEmpty()) { { currentRoute = ROUTE_DASHBOARD } } else null,
+                        onCreateBusiness = { name, type, gstin, phone, address, cash, bankName, bankBal ->
+                            viewModel.createBusiness(name, type, gstin, phone, address, cash, bankName, bankBal) {
+                                currentRoute = ROUTE_DASHBOARD
+                            }
                         }
-                    }
-                )
+                    )
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    )
+                }
                 return
             }
         }
@@ -397,7 +477,7 @@ private fun AuthenticatedAppRoot(
                             onAddNewBusiness = { currentRoute = ROUTE_ADD_BUSINESS },
                             onBackupExport = { exportBackupLauncher.launch("md_business_backup.json") },
                             onBackupRestore = { restoreBackupLauncher.launch(arrayOf("application/json")) },
-                            onLogout = onLogout,
+                            onLogout = { appLockManager.lockNow() },
                             onShortcutClick = { target ->
                                 currentRoute = when (target) {
                                     ShortcutTarget.TOTAL_SALE -> ROUTE_SALES_LIST
@@ -439,6 +519,10 @@ private fun AuthenticatedAppRoot(
                             onOpenBusinessProfile = {
                                 profileReturnRoute = ROUTE_DASHBOARD
                                 currentRoute = ROUTE_BUSINESS_PROFILE
+                            },
+                            onOpenVaultSecurity = {
+                                securityReturnRoute = ROUTE_DASHBOARD
+                                currentRoute = ROUTE_VAULT_SECURITY
                             }
                         )
 
@@ -496,7 +580,11 @@ private fun AuthenticatedAppRoot(
                             showBackButton = false,
                             onBack = { currentRoute = ROUTE_DASHBOARD },
                             onSaveProduct = { viewModel.saveProduct(it) },
-                            onAdjustStock = { pid, delta, note -> viewModel.adjustStock(pid, delta, note) }
+                            onAdjustStock = { pid, delta, note -> viewModel.adjustStock(pid, delta, note) },
+                            onAdjustStockWithAmount = { pid, delta, unitRate, totalAmt, note ->
+                                viewModel.adjustStock(pid, delta, note, unitRate, totalAmt)
+                            },
+                            onDeleteProduct = { viewModel.deleteProduct(it) }
                         )
 
                         ROUTE_REPORTS_PL -> ProfitLossScreen(
@@ -535,9 +623,55 @@ private fun AuthenticatedAppRoot(
                             onOpenInvoiceSettings = {
                                 currentRoute = ROUTE_INVOICE_SETTINGS
                             },
+                            onOpenVaultSecurity = {
+                                securityReturnRoute = ROUTE_MORE
+                                currentRoute = ROUTE_VAULT_SECURITY
+                            },
                             onBackupExport = { exportBackupLauncher.launch("md_business_backup.json") },
                             onBackupRestore = { restoreBackupLauncher.launch(arrayOf("application/json")) },
-                            onLogout = onLogout
+                            onLogout = { appLockManager.lockNow() }
+                        )
+
+                        ROUTE_VAULT_SECURITY -> VaultSecurityScreen(
+                            language = language,
+                            lockState = lockState,
+                            vaultStats = vaultStats,
+                            onBack = { currentRoute = securityReturnRoute },
+                            onLockNow = { appLockManager.lockNow() },
+                            onChangePinClick = { currentRoute = ROUTE_CHANGE_PIN },
+                            onToggleLockEnabled = { appLockManager.setLockEnabled(it) },
+                            onToggleLockOnBackground = { appLockManager.setLockOnBackground(it) },
+                            onToggleScreenShield = { appLockManager.setScreenShieldEnabled(it) },
+                            onToggleAllowDeviceUnlock = { appLockManager.setAllowDeviceUnlock(it) },
+                            onBackupExport = { exportBackupLauncher.launch("md_business_backup.json") },
+                            onBackupRestore = { restoreBackupLauncher.launch(arrayOf("application/json")) },
+                            isRecoveringCloud = isRecoveringCloud,
+                            previousCloudEmail = previousCloudEmail,
+                            onRecoverCloudData = { forcePicker ->
+                                viewModel.recoverOldCloudData(
+                                    context = context,
+                                    forceAccountPicker = forcePicker
+                                )
+                            }
+                        )
+
+                        ROUTE_CHANGE_PIN -> AppLockScreen(
+                            mode = AppLockMode.CHANGE_PIN,
+                            language = language,
+                            lockState = lockState,
+                            onChangePin = { currentPin, newPin ->
+                                val res = appLockManager.changePin(currentPin, newPin)
+                                if (res.isSuccess) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            if (language == AppLanguage.HI) "ऐप लॉक PIN सफलतापूर्वक बदला गया" else "App Lock PIN updated"
+                                        )
+                                    }
+                                    currentRoute = ROUTE_VAULT_SECURITY
+                                }
+                                res
+                            },
+                            onCancel = { currentRoute = ROUTE_VAULT_SECURITY }
                         )
 
                         ROUTE_INVOICE_SETTINGS -> InvoiceSettingsScreen(
@@ -565,7 +699,7 @@ private fun AuthenticatedAppRoot(
                             language = language,
                             invoiceType = InvoiceType.SALE,
                             activeBusiness = activeBusiness,
-                            parties = customers, // STRICTLY Customers only
+                            parties = customers,
                             products = products,
                             bankAccounts = bankAccounts,
                             isBusy = isBusy,
@@ -589,7 +723,7 @@ private fun AuthenticatedAppRoot(
                             language = language,
                             invoiceType = InvoiceType.PURCHASE,
                             activeBusiness = activeBusiness,
-                            parties = suppliers, // STRICTLY Sellers/Suppliers only
+                            parties = suppliers,
                             products = products,
                             bankAccounts = bankAccounts,
                             isBusy = isBusy,
@@ -638,6 +772,12 @@ private fun AuthenticatedAppRoot(
                             weeklyOnly = currentRoute == ROUTE_WEEKLY_SALES,
                             onBack = { currentRoute = ROUTE_DASHBOARD },
                             onCreateNew = { currentRoute = ROUTE_CREATE_SALE },
+                            onEditInvoice = { inv ->
+                                editingInvoiceId = inv.id
+                                editInvoiceReturnRoute = currentRoute
+                                currentRoute = ROUTE_EDIT_INVOICE
+                            },
+                            onDeleteInvoice = { inv -> viewModel.deleteInvoice(inv.id) },
                             onCancelInvoice = { id, reason -> viewModel.cancelInvoice(id, reason) }
                         )
 
@@ -651,8 +791,64 @@ private fun AuthenticatedAppRoot(
                             weeklyOnly = false,
                             onBack = { currentRoute = ROUTE_DASHBOARD },
                             onCreateNew = { currentRoute = ROUTE_CREATE_PURCHASE },
+                            onEditInvoice = { inv ->
+                                editingInvoiceId = inv.id
+                                editInvoiceReturnRoute = ROUTE_PURCHASE_LIST
+                                currentRoute = ROUTE_EDIT_INVOICE
+                            },
+                            onDeleteInvoice = { inv -> viewModel.deleteInvoice(inv.id) },
                             onCancelInvoice = { id, reason -> viewModel.cancelInvoice(id, reason) }
                         )
+
+                        ROUTE_EDIT_INVOICE -> {
+                            val targetInv = invoices.firstOrNull { it.id == editingInvoiceId }
+                            if (targetInv == null) {
+                                LaunchedEffect(editingInvoiceId) {
+                                    currentRoute = editInvoiceReturnRoute
+                                }
+                            } else {
+                                val targetType = InvoiceType.fromValue(targetInv.invoiceType)
+                                InvoiceBuilderScreen(
+                                    language = language,
+                                    invoiceType = targetType,
+                                    activeBusiness = activeBusiness,
+                                    parties = if (targetType == InvoiceType.SALE) customers else suppliers,
+                                    products = products,
+                                    bankAccounts = bankAccounts,
+                                    isBusy = isBusy,
+                                    editingInvoice = targetInv,
+                                    onBack = {
+                                        editingInvoiceId = null
+                                        currentRoute = editInvoiceReturnRoute
+                                    },
+                                    onOpenScanner = {},
+                                    onQuickAddParty = { p, cb ->
+                                        val pType = if (targetType == InvoiceType.SALE) PartyType.CUSTOMER else PartyType.SUPPLIER
+                                        viewModel.saveParty(p.copy(partyType = pType.value), cb)
+                                    },
+                                    onQuickAddProduct = { prod, cb -> viewModel.saveProduct(prod, cb) },
+                                    onSaveInvoice = { num, date, pid, gst, inter, items, paid, mode, bId, notes ->
+                                        viewModel.updateInvoice(
+                                            invoiceId = targetInv.id,
+                                            invoiceType = targetType,
+                                            invoiceNumber = num,
+                                            invoiceDateEpoch = date,
+                                            partyId = pid,
+                                            isGstBill = gst,
+                                            isInterState = inter,
+                                            items = items,
+                                            paidAmount = paid,
+                                            paymentMode = mode,
+                                            bankAccountId = bId,
+                                            notes = notes
+                                        ) {
+                                            editingInvoiceId = null
+                                            currentRoute = editInvoiceReturnRoute
+                                        }
+                                    }
+                                )
+                            }
+                        }
 
                         ROUTE_CASH_BANK -> CashAndBankScreen(
                             language = language,
@@ -714,4 +910,3 @@ private fun AuthenticatedAppRoot(
         )
     }
 }
-

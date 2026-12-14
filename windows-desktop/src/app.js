@@ -12,7 +12,9 @@ import {
   computeProfitLossReport,
   escapeHtml,
   formatInr,
-  round2
+  fromInputDateValue,
+  round2,
+  toInputDateValue
 } from './accounting.js';
 import { t } from './i18n.js';
 import { renderThemedInvoiceHtml } from './invoicePreview.js';
@@ -22,7 +24,9 @@ import {
   buildBackupJson,
   cancelInvoiceAtomic,
   createBusiness,
+  deleteInvoiceAtomic,
   deletePartyWithSafeguard,
+  deleteProduct,
   ensureUserProfile,
   observeBankAccounts,
   observeBusinesses,
@@ -41,6 +45,7 @@ import {
   saveProduct,
   switchActiveBusiness,
   updateBusinessProfile,
+  updateInvoiceAtomic,
   updateInvoiceSettings,
   updateLanguagePreference
 } from './repository.js';
@@ -523,6 +528,7 @@ function renderStock(tr) {
                     <div style="display:flex;gap:5px;">
                       <button class="btn btn-outline btn-sm" data-adjust-stock="${escapeHtml(p.id)}">+/- Stock</button>
                       <button class="btn btn-outline btn-sm" data-edit-product="${escapeHtml(p.id)}">Edit</button>
+                      <button class="btn btn-danger btn-sm" data-delete-product="${escapeHtml(p.id)}">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -574,10 +580,12 @@ function renderInvoices(biz, tr) {
         ${!selected ? `<div class="card"><p style="color:#64748b;">Select an invoice to preview &amp; print/export PDF.</p></div>` : `
           <div class="card no-print" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <strong>Preview: ${escapeHtml(selected.invoiceNumber)}</strong>
-            <div style="display:flex;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" id="btn-save-inv-pdf">Save PDF</button>
               <button class="btn btn-outline btn-sm" id="btn-print-inv">Print</button>
-              ${selected.status === 'ACTIVE' ? `<button class="btn btn-danger btn-sm" id="btn-cancel-inv">Cancel &amp; Reverse</button>` : ''}
+              ${selected.status === 'ACTIVE' ? `<button class="btn btn-outline btn-sm" id="btn-edit-inv">Edit</button>` : ''}
+              ${selected.status === 'ACTIVE' ? `<button class="btn btn-outline btn-sm" id="btn-cancel-inv" style="color:#d97706;border-color:#fde68a;">Cancel &amp; Reverse</button>` : ''}
+              <button class="btn btn-danger btn-sm" id="btn-delete-inv">Delete</button>
             </div>
           </div>
           <div class="print-only-target">
@@ -922,6 +930,7 @@ function renderModal(biz) {
     `;
   } else if (m.type === 'create_invoice') {
     const isSale = m.invoiceType === 'SALE';
+    const isEditing = Boolean(m.editingInvoiceId);
     const eligibleParties = state.parties.filter((p) => p.partyType === (isSale ? 'CUSTOMER' : 'SUPPLIER'));
     const defaultPrefix = isSale ? (biz.saleInvoicePrefix || 'INV-') : (biz.purchaseInvoicePrefix || 'PUR-');
     const defaultNo = `${defaultPrefix}${isSale ? (biz.saleInvoiceCounter || 1) : (biz.purchaseInvoiceCounter || 1)}`;
@@ -946,7 +955,7 @@ function renderModal(biz) {
     const grandTotal = round2(computedLines.reduce((s, l) => s + l.lineTotal, 0));
 
     body = `
-      <h3 style="margin:0 0 12px;">Create ${isSale ? 'Sale' : 'Purchase'} Invoice</h3>
+      <h3 style="margin:0 0 12px;">${isEditing ? 'Edit' : 'Create'} ${isSale ? 'Sale' : 'Purchase'} Invoice</h3>
       ${eligibleParties.length === 0 || state.products.length === 0 ? `
         <p style="color:#dc2626;font-size:13px;">Please add at least one ${isSale ? 'Customer' : 'Supplier'} and one Inventory Item first.</p>
         <div style="text-align:right;"><button class="btn btn-outline" id="btn-close-modal">Close</button></div>
@@ -957,6 +966,10 @@ function renderModal(biz) {
             <input class="input" id="inv-num-input" value="${escapeHtml(draft.invoiceNumber || defaultNo)}" required />
           </div>
           <div class="form-field">
+            <label>Invoice Date *</label>
+            <input class="input" id="inv-date-input" type="date" value="${escapeHtml(draft.dateStr || toInputDateValue(Date.now()))}" required />
+          </div>
+          <div class="form-field col-span-2">
             <label>${isSale ? 'Customer' : 'Supplier'} *</label>
             <select class="input" id="inv-party-select">
               ${eligibleParties.map((p) => `<option value="${escapeHtml(p.id)}" ${draft.partyId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
@@ -975,7 +988,10 @@ function renderModal(biz) {
             ${draft.items.map((line, idx) => `
               <div style="display:grid;grid-template-columns:2fr 0.8fr 1fr 0.9fr 0.8fr auto;gap:6px;margin-bottom:6px;align-items:center;">
                 <select class="input inv-line-prod" data-idx="${idx}">
-                  ${state.products.map((p) => `<option value="${escapeHtml(p.id)}" ${line.productId === p.id ? 'selected' : ''}>${escapeHtml(p.name)} (Stk: ${p.currentStock})</option>`).join('')}
+                  ${state.products.map((p) => {
+                    const avail = round2((p.currentStock || 0) + (isSale && isEditing ? (m.originalQtyByProduct?.[p.id] || 0) : 0));
+                    return `<option value="${escapeHtml(p.id)}" ${line.productId === p.id ? 'selected' : ''}>${escapeHtml(p.name)} (Stk: ${avail})</option>`;
+                  }).join('')}
                 </select>
                 <input class="input inv-line-qty" data-idx="${idx}" type="number" step="0.01" value="${line.quantity}" placeholder="Qty" />
                 <input class="input inv-line-rate" data-idx="${idx}" type="number" step="0.01" value="${line.rate}" placeholder="Rate" />
@@ -1008,7 +1024,7 @@ function renderModal(biz) {
             <div style="font-size:15px;font-weight:800;color:#0f274d;">Grand Total: ${formatInr(grandTotal)}</div>
             <div style="display:flex;gap:8px;">
               <button type="button" class="btn btn-outline" id="btn-close-modal">Cancel</button>
-              <button type="submit" class="btn btn-primary">Save &amp; Sync Bill</button>
+              <button type="submit" class="btn btn-primary">${isEditing ? 'Update &amp; Sync Bill' : 'Save &amp; Sync Bill'}</button>
             </div>
           </div>
         </form>
@@ -1127,8 +1143,11 @@ function openCreateInvoiceModal(invoiceType) {
   state.modal = {
     type: 'create_invoice',
     invoiceType,
+    editingInvoiceId: null,
+    originalQtyByProduct: {},
     draft: {
       invoiceNumber: num,
+      dateStr: toInputDateValue(Date.now()),
       partyId: eligible[0]?.id || '',
       isGstBill: biz.defaultGstBill !== false,
       isInterState: Boolean(biz.defaultInterState),
@@ -1144,6 +1163,39 @@ function openCreateInvoiceModal(invoiceType) {
         discountAmount: 0,
         gstPercent: firstProd.gstPercent || 0
       }] : []
+    }
+  };
+  render();
+}
+
+function openEditInvoiceModal(inv) {
+  const originalQtyByProduct = {};
+  (inv.items || []).forEach((it) => {
+    originalQtyByProduct[it.productId] = round2((originalQtyByProduct[it.productId] || 0) + (Number(it.quantity) || 0));
+  });
+  state.modal = {
+    type: 'create_invoice',
+    invoiceType: inv.invoiceType,
+    editingInvoiceId: inv.id,
+    originalQtyByProduct,
+    draft: {
+      invoiceNumber: inv.invoiceNumber || '',
+      dateStr: toInputDateValue(inv.invoiceDateEpoch || Date.now()),
+      partyId: inv.partyId || '',
+      isGstBill: Boolean(inv.isGstBill),
+      isInterState: Boolean(inv.isInterState),
+      paymentMode: inv.paymentMode || 'CASH',
+      paidAmount: Number(inv.paidAmount) || 0,
+      paidTouched: true,
+      bankAccountId: inv.bankAccountId || state.bankAccounts.find((b) => b.isDefault)?.id || state.bankAccounts[0]?.id || '',
+      notes: inv.notes || '',
+      items: (inv.items || []).map((it) => ({
+        productId: it.productId,
+        quantity: Number(it.quantity) || 0,
+        rate: Number(it.rate) || 0,
+        discountAmount: Number(it.discountAmount) || 0,
+        gstPercent: Number(it.gstPercent) || 0
+      }))
     }
   };
   render();
@@ -1321,6 +1373,17 @@ function bindEvents() {
       if (p) { state.modal = { type: 'adjust_stock', product: p }; render(); }
     });
   });
+  document.querySelectorAll('[data-delete-product]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const p = state.products.find((x) => x.id === el.dataset.deleteProduct);
+      if (!p) return;
+      if (!window.confirm(`Delete "${p.name}"? Its stock movement history will also be removed.`)) return;
+      try {
+        await deleteProduct(state.user.uid, state.activeBizId, p.id);
+        showToast('Product deleted');
+      } catch (err) { showToast(err?.message || 'Delete failed'); }
+    });
+  });
 
   // Invoices
   document.querySelectorAll('[data-inv-filter]').forEach((el) => {
@@ -1342,6 +1405,10 @@ function bindEvents() {
     if (window.mdDesktop?.printPage) await window.mdDesktop.printPage();
     else window.print();
   });
+  document.getElementById('btn-edit-inv')?.addEventListener('click', () => {
+    const inv = state.invoices.find((i) => i.id === state.selectedInvoiceId);
+    if (inv && inv.status === 'ACTIVE') openEditInvoiceModal(inv);
+  });
   document.getElementById('btn-cancel-inv')?.addEventListener('click', async () => {
     const inv = state.invoices.find((i) => i.id === state.selectedInvoiceId);
     if (!inv) return;
@@ -1349,6 +1416,19 @@ function bindEvents() {
       await cancelInvoiceAtomic(state.user.uid, state.activeBizId, inv.id, 'Cancelled from Windows Desktop');
       showToast('Invoice cancelled & reversed');
     } catch (err) { showToast(err?.message || 'Cancel failed'); }
+  });
+  document.getElementById('btn-delete-inv')?.addEventListener('click', async () => {
+    const inv = state.invoices.find((i) => i.id === state.selectedInvoiceId);
+    if (!inv) return;
+    const msg = inv.status === 'ACTIVE'
+      ? `Delete active invoice ${inv.invoiceNumber}? This will reverse stock, party balance, and cash/bank, and permanently delete the bill.`
+      : `Permanently delete cancelled invoice ${inv.invoiceNumber}?`;
+    if (!window.confirm(msg)) return;
+    try {
+      await deleteInvoiceAtomic(state.user.uid, state.activeBizId, inv.id);
+      state.selectedInvoiceId = '';
+      showToast('Invoice deleted');
+    } catch (err) { showToast(err?.message || 'Delete failed'); }
   });
 
   // Cash/Bank & Expenses
@@ -1479,6 +1559,7 @@ function bindEvents() {
     const draft = state.modal.draft;
     const isSale = state.modal.invoiceType === 'SALE';
     document.getElementById('inv-num-input')?.addEventListener('input', (e) => { draft.invoiceNumber = e.target.value; });
+    document.getElementById('inv-date-input')?.addEventListener('change', (e) => { draft.dateStr = e.target.value; });
     document.getElementById('inv-party-select')?.addEventListener('change', (e) => { draft.partyId = e.target.value; });
     document.getElementById('inv-gst-chk')?.addEventListener('change', (e) => { draft.isGstBill = e.target.checked; render(); });
     document.getElementById('inv-inter-chk')?.addEventListener('change', (e) => { draft.isInterState = e.target.checked; render(); });
@@ -1544,23 +1625,44 @@ function bindEvents() {
 
     document.getElementById('modal-invoice-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const dateStr = document.getElementById('inv-date-input')?.value || draft.dateStr;
+      const invoiceDateEpoch = fromInputDateValue(dateStr);
+      const editingId = state.modal.editingInvoiceId;
       try {
-        const invId = await saveInvoiceAtomic(state.user.uid, state.activeBizId, {
-          invoiceType: state.modal.invoiceType,
-          invoiceNumber: document.getElementById('inv-num-input').value,
-          partyId: document.getElementById('inv-party-select').value,
-          isGstBill: document.getElementById('inv-gst-chk').checked,
-          isInterState: document.getElementById('inv-inter-chk').checked,
-          items: draft.items,
-          paidAmount: Number(document.getElementById('inv-paid-input').value) || 0,
-          paymentMode: document.getElementById('inv-pay-mode').value,
-          bankAccountId: document.getElementById('inv-bank-select').value,
-          notes: document.getElementById('inv-notes-input').value
-        });
+        let invId = editingId;
+        if (editingId) {
+          await updateInvoiceAtomic(state.user.uid, state.activeBizId, {
+            invoiceId: editingId,
+            invoiceNumber: document.getElementById('inv-num-input').value,
+            invoiceDateEpoch,
+            partyId: document.getElementById('inv-party-select').value,
+            isGstBill: document.getElementById('inv-gst-chk').checked,
+            isInterState: document.getElementById('inv-inter-chk').checked,
+            items: draft.items,
+            paidAmount: Number(document.getElementById('inv-paid-input').value) || 0,
+            paymentMode: document.getElementById('inv-pay-mode').value,
+            bankAccountId: document.getElementById('inv-bank-select').value,
+            notes: document.getElementById('inv-notes-input').value
+          });
+        } else {
+          invId = await saveInvoiceAtomic(state.user.uid, state.activeBizId, {
+            invoiceType: state.modal.invoiceType,
+            invoiceNumber: document.getElementById('inv-num-input').value,
+            invoiceDateEpoch,
+            partyId: document.getElementById('inv-party-select').value,
+            isGstBill: document.getElementById('inv-gst-chk').checked,
+            isInterState: document.getElementById('inv-inter-chk').checked,
+            items: draft.items,
+            paidAmount: Number(document.getElementById('inv-paid-input').value) || 0,
+            paymentMode: document.getElementById('inv-pay-mode').value,
+            bankAccountId: document.getElementById('inv-bank-select').value,
+            notes: document.getElementById('inv-notes-input').value
+          });
+        }
         state.modal = null;
         state.route = 'invoices';
         state.selectedInvoiceId = invId;
-        showToast('Invoice saved & synced to Cloud!');
+        showToast(editingId ? 'Invoice updated & synced!' : 'Invoice saved & synced to Cloud!');
       } catch (err) { showToast(err?.message || 'Failed saving invoice'); }
     });
   }

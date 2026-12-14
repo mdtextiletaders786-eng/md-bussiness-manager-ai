@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   deleteDoc
 } from 'firebase/firestore';
 import { db } from './firebase.js';
@@ -449,6 +450,22 @@ export async function adjustStock(uid, bizId, productId, deltaQty, note) {
   });
 }
 
+export async function deleteProduct(uid, bizId, productId) {
+  if (!productId) throw new Error('Product ID is required.');
+  const movSnaps = await getDocs(
+    query(stockMovementsCol(uid, bizId), where('productId', '==', productId))
+  );
+  const refsToDelete = [
+    ...movSnaps.docs.map((d) => d.ref),
+    doc(productsCol(uid, bizId), productId)
+  ];
+  for (let i = 0; i < refsToDelete.length; i += 450) {
+    const batch = writeBatch(db);
+    refsToDelete.slice(i, i + 450).forEach((r) => batch.delete(r));
+    await batch.commit();
+  }
+}
+
 export async function saveInvoiceAtomic(uid, bizId, {
   invoiceType,
   invoiceNumber,
@@ -834,6 +851,443 @@ export async function cancelInvoiceAtomic(uid, bizId, invoiceId, reason = 'Cance
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+  });
+}
+
+export async function updateInvoiceAtomic(uid, bizId, {
+  invoiceId,
+  invoiceNumber,
+  invoiceDateEpoch = Date.now(),
+  partyId,
+  isGstBill = true,
+  isInterState = false,
+  items = [],
+  paidAmount = 0,
+  paymentMode = 'CASH',
+  bankAccountId = '',
+  notes = ''
+}) {
+  if (!invoiceId) throw new Error('Invoice ID is required.');
+  if (!items.length) throw new Error('Invoice must contain at least one item.');
+  const cleanNumber = (invoiceNumber || '').trim().slice(0, 60);
+  if (!cleanNumber) throw new Error('Invoice number is required.');
+
+  const invRef = doc(invoicesCol(uid, bizId), invoiceId);
+  const bizRef = businessDoc(uid, bizId);
+  const preSnap = await getDoc(invRef);
+  if (!preSnap.exists()) throw new Error('Invoice not found');
+  const preInv = preSnap.data();
+  if (preInv.status !== 'ACTIVE') throw new Error('Cancelled invoices cannot be edited.');
+
+  const dup = await getDocs(
+    query(
+      invoicesCol(uid, bizId),
+      where('invoiceNumber', '==', cleanNumber),
+      where('invoiceType', '==', preInv.invoiceType),
+      where('status', '==', 'ACTIVE')
+    )
+  );
+  if (dup.docs.some((d) => d.id !== invoiceId)) {
+    throw new Error(`Duplicate invoice number: ${cleanNumber}`);
+  }
+
+  const oldTxSnaps = await getDocs(
+    query(transactionsCol(uid, bizId), where('referenceId', '==', invoiceId))
+  );
+  const safeEpoch = Math.floor(Number(invoiceDateEpoch) || Date.now());
+
+  await runTransaction(db, async (tx) => {
+    // --- READ PHASE (all reads before writes) ---
+    const invSnap = await tx.get(invRef);
+    if (!invSnap.exists()) throw new Error('Invoice not found');
+    const inv = { id: invSnap.id, ...invSnap.data() };
+    if (inv.status !== 'ACTIVE') throw new Error('Cancelled invoices cannot be edited.');
+    const isSale = inv.invoiceType === 'SALE';
+
+    const bizSnap = await tx.get(bizRef);
+    if (!bizSnap.exists()) throw new Error('Business not found');
+    const biz = bizSnap.data();
+
+    const oldPartyRef = doc(partiesCol(uid, bizId), inv.partyId);
+    const newPartyRef = doc(partiesCol(uid, bizId), partyId);
+    const oldPartySnap = await tx.get(oldPartyRef);
+    const oldParty = oldPartySnap.exists() ? { id: oldPartySnap.id, ...oldPartySnap.data() } : null;
+    let newParty;
+    if (partyId === inv.partyId) {
+      if (!oldParty) throw new Error('Party not found');
+      newParty = oldParty;
+    } else {
+      const newPartySnap = await tx.get(newPartyRef);
+      if (!newPartySnap.exists()) throw new Error('Selected party not found');
+      newParty = { id: newPartySnap.id, ...newPartySnap.data() };
+    }
+
+    const expectedType = isSale ? 'CUSTOMER' : 'SUPPLIER';
+    if (newParty.partyType !== expectedType) {
+      throw new Error(`Party type mismatch: expected ${expectedType}`);
+    }
+
+    const oldBankId = (inv.paymentMode === 'BANK' && inv.bankAccountId && (inv.paidAmount || 0) > 0)
+      ? inv.bankAccountId : '';
+    const newBankId = (paymentMode === 'BANK' && bankAccountId && Number(paidAmount) > 0)
+      ? bankAccountId : '';
+    const bankIds = [...new Set([oldBankId, newBankId].filter(Boolean))];
+    const bankMap = {};
+    for (const bid of bankIds) {
+      const bSnap = await tx.get(doc(bankAccountsCol(uid, bizId), bid));
+      bankMap[bid] = bSnap.exists() ? { id: bSnap.id, ...bSnap.data() } : null;
+    }
+
+    const allPids = [...new Set([
+      ...(inv.items || []).map((i) => i.productId),
+      ...items.map((i) => i.productId)
+    ].filter(Boolean))];
+    const prodMap = {};
+    for (const pid of allPids) {
+      const pSnap = await tx.get(doc(productsCol(uid, bizId), pid));
+      prodMap[pid] = pSnap.exists() ? { id: pSnap.id, ...pSnap.data() } : null;
+    }
+
+    // --- COMPUTE PHASE ---
+    let totalCogs = 0;
+    const finalizedItems = [];
+    const stockMovementWrites = [];
+    const prodUpdates = [];
+
+    for (const pid of allPids) {
+      const prod = prodMap[pid];
+      const newLinesForPid = items.filter((i) => i.productId === pid);
+      if (!prod) {
+        if (newLinesForPid.length > 0) throw new Error(`Product ${pid} not found`);
+        continue;
+      }
+
+      const oldLinesForPid = (inv.items || []).filter((i) => i.productId === pid);
+      const oldQty = oldLinesForPid.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+      const newQty = newLinesForPid.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+
+      let finalStock;
+      let finalAvgCost;
+      let finalPurchasePrice;
+
+      if (isSale) {
+        const restoredStock = (prod.currentStock || 0) + oldQty;
+        if (restoredStock + 1e-6 < newQty) {
+          throw new Error(`Insufficient stock for ${prod.name}: available ${round2(restoredStock)}, requested ${newQty}`);
+        }
+        finalStock = round2(Math.max(0, restoredStock - newQty));
+        finalAvgCost = prod.avgCostPrice || 0;
+        finalPurchasePrice = prod.purchasePrice || 0;
+
+        for (const raw of newLinesForPid) {
+          const computed = computeLineItem({
+            productId: prod.id,
+            productCode: prod.code,
+            productName: prod.name,
+            unit: raw.unit || prod.unit,
+            quantity: raw.quantity,
+            rate: raw.rate,
+            discountAmount: raw.discountAmount,
+            gstPercent: raw.gstPercent,
+            isGstBill,
+            costAtSale: prod.avgCostPrice || 0
+          });
+          totalCogs += round2((prod.avgCostPrice || 0) * (Number(raw.quantity) || 0));
+          finalizedItems.push(computed);
+        }
+      } else {
+        const oldNetCostTotal = oldLinesForPid.reduce((s, i) => {
+          return s + Math.max(0, (Number(i.quantity) || 0) * (Number(i.rate) || 0) - (Number(i.discountAmount) || 0));
+        }, 0);
+        const baseStock = (prod.currentStock || 0) - oldQty;
+        if (baseStock + newQty < -1e-6) {
+          throw new Error(`Insufficient stock for ${prod.name} to reduce purchase quantity.`);
+        }
+        const prevTotalVal = (prod.currentStock || 0) * (prod.avgCostPrice || 0) - oldNetCostTotal;
+        let runningAvg = (baseStock > 0 && prevTotalVal > 0)
+          ? round2(prevTotalVal / baseStock)
+          : (prod.purchasePrice || 0);
+        let wacQty = Math.max(0, baseStock);
+        let latestPurchaseRate = newLinesForPid.length === 0 ? runningAvg : (prod.purchasePrice || 0);
+
+        for (const raw of newLinesForPid) {
+          const computed = computeLineItem({
+            productId: prod.id,
+            productCode: prod.code,
+            productName: prod.name,
+            unit: raw.unit || prod.unit,
+            quantity: raw.quantity,
+            rate: raw.rate,
+            discountAmount: raw.discountAmount,
+            gstPercent: raw.gstPercent,
+            isGstBill,
+            costAtSale: raw.rate
+          });
+          const q = Number(raw.quantity) || 0;
+          const netUnitCost = q > 0
+            ? Math.max(0, (q * (Number(raw.rate) || 0) - (Number(raw.discountAmount) || 0)) / q)
+            : (Number(raw.rate) || 0);
+          runningAvg = computeNewWeightedAverageCost(wacQty, runningAvg, q, netUnitCost);
+          wacQty = round2(wacQty + q);
+          latestPurchaseRate = round2(netUnitCost);
+          finalizedItems.push(computed);
+        }
+
+        finalStock = round2(Math.max(0, baseStock + newQty));
+        finalAvgCost = runningAvg;
+        finalPurchasePrice = latestPurchaseRate;
+      }
+
+      prodUpdates.push([
+        pid,
+        {
+          purchasePrice: finalPurchasePrice,
+          avgCostPrice: finalAvgCost,
+          currentStock: finalStock,
+          stockValue: round2(finalStock * finalAvgCost),
+          updatedAt: serverTimestamp()
+        }
+      ]);
+
+      const netDelta = round2(finalStock - (prod.currentStock || 0));
+      if (Math.abs(netDelta) > 0.0001) {
+        stockMovementWrites.push([
+          randomId('mov', 12),
+          {
+            userId: uid,
+            businessId: bizId,
+            productId: prod.id,
+            productName: prod.name,
+            movementType: 'ADJUSTMENT',
+            quantityDelta: netDelta,
+            unitCost: finalAvgCost,
+            balanceAfter: finalStock,
+            referenceId: inv.id,
+            note: `Edited ${cleanNumber}`.slice(0, 300),
+            movementDateEpoch: safeEpoch,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }
+        ]);
+      }
+    }
+
+    const subtotal = round2(finalizedItems.reduce((s, i) => s + i.quantity * i.rate, 0));
+    const totalDiscount = round2(finalizedItems.reduce((s, i) => s + i.discountAmount, 0));
+    const totalGst = round2(finalizedItems.reduce((s, i) => s + i.gstAmount, 0));
+    const grandTotal = round2(finalizedItems.reduce((s, i) => s + i.lineTotal, 0));
+    const effectivePaid = paymentMode === 'CREDIT' ? 0 : Math.min(grandTotal, Math.max(0, Number(paidAmount) || 0));
+    const remaining = round2(Math.max(0, grandTotal - effectivePaid));
+    const effectiveMode = effectivePaid <= 0 ? 'CREDIT' : paymentMode;
+
+    let nextCash = biz.cashBalance || 0;
+    let nextTotalBank = biz.totalBankBalance || 0;
+    const bankBalances = {};
+    for (const bid of bankIds) {
+      bankBalances[bid] = bankMap[bid]?.currentBalance || 0;
+    }
+
+    if ((inv.paidAmount || 0) > 0) {
+      const revSign = isSale ? -1 : 1;
+      if (inv.paymentMode === 'CASH') {
+        nextCash = round2(nextCash + revSign * inv.paidAmount);
+      } else if (oldBankId && bankMap[oldBankId]) {
+        bankBalances[oldBankId] = round2((bankBalances[oldBankId] || 0) + revSign * inv.paidAmount);
+        nextTotalBank = round2(nextTotalBank + revSign * inv.paidAmount);
+      }
+    }
+
+    const resolvedBankId = (effectiveMode === 'BANK' && newBankId && bankMap[newBankId]) ? newBankId : '';
+    if (effectivePaid > 0) {
+      const newSign = isSale ? 1 : -1;
+      if (effectiveMode === 'CASH') {
+        nextCash = round2(nextCash + newSign * effectivePaid);
+      } else if (resolvedBankId) {
+        bankBalances[resolvedBankId] = round2((bankBalances[resolvedBankId] || 0) + newSign * effectivePaid);
+        nextTotalBank = round2(nextTotalBank + newSign * effectivePaid);
+      }
+    }
+
+    const partyBals = {};
+    if (oldParty) {
+      partyBals[oldParty.id] = {
+        curr: oldParty.currentBalance || 0,
+        vol: oldParty.totalVolume || 0,
+        set: oldParty.totalSettled || 0
+      };
+    }
+    if (!partyBals[newParty.id]) {
+      partyBals[newParty.id] = {
+        curr: newParty.currentBalance || 0,
+        vol: newParty.totalVolume || 0,
+        set: newParty.totalSettled || 0
+      };
+    }
+    if (partyBals[inv.partyId]) {
+      partyBals[inv.partyId].curr = round2(partyBals[inv.partyId].curr - (inv.remainingAmount || 0));
+      partyBals[inv.partyId].vol = round2(Math.max(0, partyBals[inv.partyId].vol - (inv.grandTotal || 0)));
+      partyBals[inv.partyId].set = round2(Math.max(0, partyBals[inv.partyId].set - (inv.paidAmount || 0)));
+    }
+    partyBals[newParty.id].curr = round2(partyBals[newParty.id].curr + remaining);
+    partyBals[newParty.id].vol = round2(partyBals[newParty.id].vol + grandTotal);
+    partyBals[newParty.id].set = round2(partyBals[newParty.id].set + effectivePaid);
+
+    // --- WRITE PHASE ---
+    for (const [pid, pUpdate] of prodUpdates) {
+      tx.update(doc(productsCol(uid, bizId), pid), pUpdate);
+    }
+    for (const [bid, bal] of Object.entries(bankBalances)) {
+      if (bankMap[bid]) {
+        tx.update(doc(bankAccountsCol(uid, bizId), bid), {
+          currentBalance: bal,
+          updatedAt: serverTimestamp()
+        });
+      }
+    }
+    tx.update(bizRef, {
+      cashBalance: nextCash,
+      totalBankBalance: nextTotalBank,
+      updatedAt: serverTimestamp()
+    });
+    for (const [pidKey, pBal] of Object.entries(partyBals)) {
+      tx.update(doc(partiesCol(uid, bizId), pidKey), {
+        currentBalance: pBal.curr,
+        totalVolume: pBal.vol,
+        totalSettled: pBal.set,
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    tx.update(invRef, {
+      invoiceNumber: cleanNumber,
+      invoiceDateEpoch: safeEpoch,
+      partyId: newParty.id,
+      partyName: newParty.name,
+      partyMobile: newParty.mobile || '',
+      isGstBill: Boolean(isGstBill),
+      isInterState: Boolean(isInterState),
+      items: finalizedItems,
+      subtotal,
+      totalDiscount,
+      totalGst,
+      grandTotal,
+      paidAmount: effectivePaid,
+      remainingAmount: remaining,
+      cogsTotal: round2(totalCogs),
+      paymentMode: effectiveMode,
+      bankAccountId: resolvedBankId,
+      notes: (notes || '').trim().slice(0, 500),
+      updatedAt: serverTimestamp()
+    });
+
+    for (const [movId, payload] of stockMovementWrites) {
+      tx.set(doc(stockMovementsCol(uid, bizId), movId), payload);
+    }
+
+    oldTxSnaps.docs.slice(0, 50).forEach((d) => tx.delete(d.ref));
+    tx.set(doc(transactionsCol(uid, bizId), randomId('tx', 12)), {
+      userId: uid,
+      businessId: bizId,
+      txType: isSale ? 'SALE' : 'PURCHASE',
+      referenceId: inv.id,
+      partyId: newParty.id,
+      partyName: newParty.name,
+      bankAccountId: resolvedBankId,
+      category: isSale ? 'Sales Bill' : 'Purchase Bill',
+      amount: grandTotal,
+      paymentMode: effectiveMode,
+      note: `${cleanNumber} • Paid ₹${Math.round(effectivePaid)} / Bal ₹${Math.round(remaining)}`.slice(0, 500),
+      txDateEpoch: safeEpoch,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  });
+}
+
+export async function deleteInvoiceAtomic(uid, bizId, invoiceId) {
+  if (!invoiceId) throw new Error('Invoice ID is required.');
+  const invRef = doc(invoicesCol(uid, bizId), invoiceId);
+  const bizRef = businessDoc(uid, bizId);
+
+  const [linkedTxSnaps, linkedMovSnaps] = await Promise.all([
+    getDocs(query(transactionsCol(uid, bizId), where('referenceId', '==', invoiceId))),
+    getDocs(query(stockMovementsCol(uid, bizId), where('referenceId', '==', invoiceId)))
+  ]);
+
+  await runTransaction(db, async (tx) => {
+    const invSnap = await tx.get(invRef);
+    if (!invSnap.exists()) throw new Error('Invoice not found');
+    const inv = { id: invSnap.id, ...invSnap.data() };
+
+    if (inv.status === 'ACTIVE') {
+      const bizSnap = await tx.get(bizRef);
+      const biz = bizSnap.exists() ? bizSnap.data() : null;
+      const partyRef = doc(partiesCol(uid, bizId), inv.partyId);
+      const partySnap = await tx.get(partyRef);
+      const party = partySnap.exists() ? partySnap.data() : null;
+
+      const useBank = inv.paymentMode === 'BANK' && inv.bankAccountId && (inv.paidAmount || 0) > 0;
+      const bankRef = useBank ? doc(bankAccountsCol(uid, bizId), inv.bankAccountId) : null;
+      const bankSnap = bankRef ? await tx.get(bankRef) : null;
+      const bankAccount = bankSnap && bankSnap.exists() ? bankSnap.data() : null;
+
+      const distinctPids = [...new Set((inv.items || []).map((i) => i.productId).filter(Boolean))];
+      const prodMap = {};
+      for (const pid of distinctPids) {
+        const pSnap = await tx.get(doc(productsCol(uid, bizId), pid));
+        if (pSnap.exists()) prodMap[pid] = { id: pSnap.id, ...pSnap.data() };
+      }
+
+      const isSale = inv.invoiceType === 'SALE';
+      for (const pid of distinctPids) {
+        const prod = prodMap[pid];
+        if (!prod) continue;
+        const qty = (inv.items || []).filter((i) => i.productId === pid).reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+        const delta = isSale ? qty : -qty;
+        const nextStock = round2((prod.currentStock || 0) + delta);
+        if (nextStock < 0) {
+          throw new Error(`Insufficient stock for reversal of ${prod.name}`);
+        }
+        tx.update(doc(productsCol(uid, bizId), pid), {
+          currentStock: nextStock,
+          stockValue: round2(nextStock * (prod.avgCostPrice || 0)),
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      if (biz && (inv.paidAmount || 0) > 0) {
+        const revSign = isSale ? -1 : 1;
+        let nextCash = biz.cashBalance || 0;
+        let nextBankTotal = biz.totalBankBalance || 0;
+        if (inv.paymentMode === 'CASH') {
+          nextCash = round2(nextCash + revSign * inv.paidAmount);
+        } else if (bankRef && bankAccount) {
+          nextBankTotal = round2(nextBankTotal + revSign * inv.paidAmount);
+          tx.update(bankRef, {
+            currentBalance: round2((bankAccount.currentBalance || 0) + revSign * inv.paidAmount),
+            updatedAt: serverTimestamp()
+          });
+        }
+        tx.update(bizRef, {
+          cashBalance: nextCash,
+          totalBankBalance: nextBankTotal,
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      if (party) {
+        tx.update(partyRef, {
+          currentBalance: round2((party.currentBalance || 0) - (inv.remainingAmount || 0)),
+          totalVolume: round2(Math.max(0, (party.totalVolume || 0) - (inv.grandTotal || 0))),
+          totalSettled: round2(Math.max(0, (party.totalSettled || 0) - (inv.paidAmount || 0))),
+          updatedAt: serverTimestamp()
+        });
+      }
+    }
+
+    tx.delete(invRef);
+    linkedTxSnaps.docs.slice(0, 200).forEach((d) => tx.delete(d.ref));
+    linkedMovSnaps.docs.slice(0, 200).forEach((d) => tx.delete(d.ref));
   });
 }
 

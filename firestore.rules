@@ -286,11 +286,21 @@ service cloud.firestore {
                            incoming().userId == existing().userId &&
                            incoming().businessId == existing().businessId &&
                            incoming().invoiceType == existing().invoiceType &&
+                           incoming().source == existing().source &&
                            (
                              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']) ||
-                             incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remainingAmount', 'notes', 'updatedAt'])
+                             incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remainingAmount', 'notes', 'updatedAt']) ||
+                             (
+                               incoming().status == 'ACTIVE' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'invoiceNumber', 'invoiceDateEpoch', 'partyId', 'partyName', 'partyMobile',
+                                 'isGstBill', 'isInterState', 'items', 'subtotal', 'totalDiscount',
+                                 'totalGst', 'grandTotal', 'paidAmount', 'remainingAmount', 'cogsTotal',
+                                 'paymentMode', 'bankAccountId', 'notes', 'updatedAt'
+                               ])
+                             )
                            );
-          allow delete: if false;
+          allow delete: if isOwner(userId) && isValidId(invoiceId);
         }
 
         match /transactions/{txId} {
@@ -302,7 +312,7 @@ service cloud.firestore {
                            hasValidTimestampsOnCreate(incoming()) &&
                            isValidTransactionRecord(incoming(), userId, businessId);
           allow update: if false;
-          allow delete: if false;
+          allow delete: if isOwner(userId) && isValidId(txId);
         }
 
         match /stockMovements/{movementId} {
@@ -314,7 +324,7 @@ service cloud.firestore {
                            hasValidTimestampsOnCreate(incoming()) &&
                            isValidStockMovement(incoming(), userId, businessId);
           allow update: if false;
-          allow delete: if false;
+          allow delete: if isOwner(userId) && isValidId(movementId);
         }
 
         match /expenses/{expenseId} {

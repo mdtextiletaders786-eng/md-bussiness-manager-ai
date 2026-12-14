@@ -27,9 +27,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
@@ -38,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -116,6 +121,7 @@ fun InvoiceBuilderScreen(
     products: List<Product>,
     bankAccounts: List<BankAccount>,
     isBusy: Boolean,
+    editingInvoice: Invoice? = null,
     onBack: () -> Unit,
     onOpenScanner: () -> Unit,
     onQuickAddParty: (Party, (String) -> Unit) -> Unit,
@@ -135,6 +141,7 @@ fun InvoiceBuilderScreen(
 ) {
     BackHandler(onBack = onBack)
     val strings = stringsFor(language)
+    val editKey = editingInvoice?.id
 
     val defaultNum = remember(invoiceType, activeBusiness) {
         if (invoiceType == InvoiceType.SALE) {
@@ -146,23 +153,66 @@ fun InvoiceBuilderScreen(
         }
     }
 
-    var invoiceNumber by remember(defaultNum) { mutableStateOf(defaultNum) }
-    var selectedPartyId by remember { mutableStateOf("") }
-    var isGstBill by remember(activeBusiness?.id, activeBusiness?.defaultGstBill) {
-        mutableStateOf(activeBusiness?.defaultGstBill ?: true)
+    var invoiceNumber by remember(editKey, defaultNum) { mutableStateOf(editingInvoice?.invoiceNumber ?: defaultNum) }
+    var invoiceDateEpoch by remember(editKey) {
+        mutableStateOf(editingInvoice?.invoiceDateEpoch?.takeIf { it > 0L } ?: System.currentTimeMillis())
     }
-    var isInterState by remember(activeBusiness?.id, activeBusiness?.defaultInterState) {
-        mutableStateOf(activeBusiness?.defaultInterState ?: false)
+    var showDatePicker by remember { mutableStateOf(false) }
+    var selectedPartyId by remember(editKey) { mutableStateOf(editingInvoice?.partyId.orEmpty()) }
+    var isGstBill by remember(editKey, activeBusiness?.id, activeBusiness?.defaultGstBill) {
+        mutableStateOf(editingInvoice?.isGstBill ?: (activeBusiness?.defaultGstBill ?: true))
     }
-    var paymentMode by remember { mutableStateOf(PaymentMode.CASH) }
-    var selectedBankId by remember(bankAccounts) { mutableStateOf(bankAccounts.firstOrNull()?.id.orEmpty()) }
-    var paidAmountText by remember { mutableStateOf("") }
-    var notes by remember(activeBusiness?.id, activeBusiness?.defaultInvoiceTerms) {
-        mutableStateOf(activeBusiness?.defaultInvoiceTerms.orEmpty())
+    var isInterState by remember(editKey, activeBusiness?.id, activeBusiness?.defaultInterState) {
+        mutableStateOf(editingInvoice?.isInterState ?: (activeBusiness?.defaultInterState ?: false))
+    }
+    var paymentMode by remember(editKey) {
+        mutableStateOf(editingInvoice?.let { PaymentMode.fromValue(it.paymentMode) } ?: PaymentMode.CASH)
+    }
+    var selectedBankId by remember(editKey, bankAccounts) {
+        mutableStateOf(editingInvoice?.bankAccountId?.takeIf { it.isNotBlank() } ?: bankAccounts.firstOrNull()?.id.orEmpty())
+    }
+    var paidAmountText by remember(editKey) {
+        mutableStateOf(editingInvoice?.let { if (it.paidAmount > 0.0) it.paidAmount.toString() else "0" } ?: "")
+    }
+    var notes by remember(editKey, activeBusiness?.id, activeBusiness?.defaultInvoiceTerms) {
+        mutableStateOf(editingInvoice?.notes ?: activeBusiness?.defaultInvoiceTerms.orEmpty())
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val lines = remember { mutableStateListOf<DraftBillLine>() }
+    val originalQtyByProduct = remember(editKey) {
+        editingInvoice?.items
+            ?.groupBy { it.productId }
+            ?.mapValues { entry -> entry.value.sumOf { it.quantity } }
+            ?: emptyMap()
+    }
+
+    val lines = remember(editKey) {
+        mutableStateListOf<DraftBillLine>().apply {
+            editingInvoice?.items?.forEach { item ->
+                val matchedProd = products.firstOrNull { it.id == item.productId }
+                    ?: Product(
+                        id = item.productId,
+                        code = item.productCode,
+                        name = item.productName,
+                        unit = item.unit.ifBlank { "Pcs" },
+                        purchasePrice = item.rate,
+                        avgCostPrice = item.costAtSale,
+                        salePrice = item.rate,
+                        gstPercent = item.gstPercent,
+                        currentStock = 0.0
+                    )
+                add(
+                    DraftBillLine(
+                        product = matchedProd,
+                        quantityText = FormatUtils.formatQty(item.quantity),
+                        rateText = item.rate.toString(),
+                        discountText = item.discountAmount.toString(),
+                        gstText = item.gstPercent.toString()
+                    )
+                )
+            }
+        }
+    }
     var showProductPicker by remember { mutableStateOf(false) }
     var showQuickPartyDialog by remember { mutableStateOf(false) }
     var showQuickProductDialog by remember { mutableStateOf(false) }
@@ -202,9 +252,16 @@ fun InvoiceBuilderScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
+                    val headerText = if (editingInvoice != null) {
+                        if (invoiceType == InvoiceType.SALE) {
+                            if (language == AppLanguage.HI) "बिक्री बिल संपादित करें" else "Edit Sale Invoice"
+                        } else {
+                            if (language == AppLanguage.HI) "खरीद बिल संपादित करें" else "Edit Purchase Invoice"
+                        }
+                    } else {
                         if (invoiceType == InvoiceType.SALE) strings.saleInvoiceTitle else strings.purchaseInvoiceTitle
-                    )
+                    }
+                    Text(headerText)
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -212,13 +269,15 @@ fun InvoiceBuilderScreen(
                     }
                 },
                 actions = {
-                    TextButton(
-                        onClick = onOpenScanner,
-                        modifier = Modifier.testTag("invoice_top_ai_scan_button")
-                    ) {
-                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(strings.aiScanBill)
+                    if (editingInvoice == null) {
+                        TextButton(
+                            onClick = onOpenScanner,
+                            modifier = Modifier.testTag("invoice_top_ai_scan_button")
+                        ) {
+                            Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.aiScanBill)
+                        }
                     }
                 }
             )
@@ -232,7 +291,8 @@ fun InvoiceBuilderScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Prominent AI Scan Bill Option for both Sales Bill & Purchase Bill
+            if (editingInvoice == null) {
+                // Prominent AI Scan Bill Option for both Sales Bill & Purchase Bill
             Surface(
                 onClick = onOpenScanner,
                 shape = RoundedCornerShape(16.dp),
@@ -313,6 +373,7 @@ fun InvoiceBuilderScreen(
                     }
                 }
             }
+            }
 
             // Invoice Header
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -325,13 +386,31 @@ fun InvoiceBuilderScreen(
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("invoice_number_input")
                         )
-                        OutlinedTextField(
-                            value = FormatUtils.formatDate(System.currentTimeMillis()),
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text(if (language == AppLanguage.HI) "दिनांक" else "Date") },
-                            modifier = Modifier.weight(1f)
-                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedTextField(
+                                value = FormatUtils.formatDate(invoiceDateEpoch),
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text(if (language == AppLanguage.HI) "दिनांक" else "Date") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showDatePicker = true },
+                                        modifier = Modifier.testTag("invoice_date_picker_btn")
+                                    ) {
+                                        Icon(Icons.Default.CalendarToday, contentDescription = "Change Invoice Date")
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("invoice_date_field")
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clickable { showDatePicker = true }
+                            )
+                        }
                     }
 
                     // Strict Customer/Supplier Selector
@@ -464,7 +543,12 @@ fun InvoiceBuilderScreen(
             } else {
                 lines.forEachIndexed { idx, line ->
                     val comp = computedItems[idx]
-                    val stockExceeded = invoiceType == InvoiceType.SALE && comp.quantity > line.product.currentStock
+                    val liveProd = products.firstOrNull { it.id == line.product.id } ?: line.product
+                    val maxAllowedStock = liveProd.currentStock +
+                        (if (editingInvoice != null && invoiceType == InvoiceType.SALE) (originalQtyByProduct[line.product.id] ?: 0.0) else 0.0)
+                    val totalReqForProd = lines.filter { it.product.id == line.product.id }
+                        .sumOf { it.quantityText.toDoubleOrNull() ?: 0.0 }
+                    val stockExceeded = invoiceType == InvoiceType.SALE && totalReqForProd > maxAllowedStock + 1e-6
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -475,7 +559,7 @@ fun InvoiceBuilderScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(line.product.name, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "Stock: ${FormatUtils.formatQty(line.product.currentStock)} ${line.product.unit} • ${line.product.code}",
+                                        "Stock: ${FormatUtils.formatQty(maxAllowedStock)} ${line.product.unit} • ${line.product.code}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (stockExceeded) MdCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -536,8 +620,11 @@ fun InvoiceBuilderScreen(
                                 }
                             }
                             if (stockExceeded) {
+                                val liveProdErr = products.firstOrNull { it.id == line.product.id } ?: line.product
+                                val maxAvail = liveProdErr.currentStock +
+                                    (if (editingInvoice != null && invoiceType == InvoiceType.SALE) (originalQtyByProduct[line.product.id] ?: 0.0) else 0.0)
                                 Text(
-                                    text = "Insufficient stock! Available: ${FormatUtils.formatQty(line.product.currentStock)}",
+                                    text = "Insufficient stock! Available: ${FormatUtils.formatQty(maxAvail)}",
                                     color = MdCrimson,
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -665,10 +752,11 @@ fun InvoiceBuilderScreen(
                 Button(
                     onClick = {
                         val hasInvalidQty = computedItems.any { it.quantity <= 0.0 }
-                        val stockMissing = invoiceType == InvoiceType.SALE && lines.groupBy { it.product.id }.any { (_, group) ->
+                        val stockMissing = invoiceType == InvoiceType.SALE && lines.groupBy { it.product.id }.any { (pid, group) ->
                             val req = group.sumOf { it.quantityText.toDoubleOrNull() ?: 0.0 }
-                            val avail = group.first().product.currentStock
-                            req > avail
+                            val liveProd = products.firstOrNull { it.id == pid } ?: group.first().product
+                            val avail = liveProd.currentStock + (if (editingInvoice != null) (originalQtyByProduct[pid] ?: 0.0) else 0.0)
+                            req > avail + 1e-6
                         }
                         when {
                             invoiceNumber.isBlank() -> validationError = "Enter invoice number."
@@ -680,7 +768,7 @@ fun InvoiceBuilderScreen(
                                 validationError = null
                                 onSaveInvoice(
                                     invoiceNumber.trim(),
-                                    System.currentTimeMillis(),
+                                    invoiceDateEpoch,
                                     selectedPartyId,
                                     isGstBill,
                                     isInterState,
@@ -703,10 +791,44 @@ fun InvoiceBuilderScreen(
                     if (isBusy) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
                     } else {
-                        Text(strings.saveInvoice, style = MaterialTheme.typography.labelLarge)
+                        val btnLabel = if (editingInvoice != null) {
+                            if (language == AppLanguage.HI) "बिल अपडेट करें" else "Update Invoice"
+                        } else {
+                            strings.saveInvoice
+                        }
+                        Text(btnLabel, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = FormatUtils.localEpochToUtcDateMillis(invoiceDateEpoch)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { picked ->
+                            invoiceDateEpoch = FormatUtils.utcDateMillisToLocalMidday(picked)
+                        }
+                        showDatePicker = false
+                    },
+                    modifier = Modifier.testTag("confirm_invoice_date_btn")
+                ) {
+                    Text(if (language == AppLanguage.HI) "चुनें" else "OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text(if (language == AppLanguage.HI) "रद्द करें" else "Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 
@@ -714,7 +836,7 @@ fun InvoiceBuilderScreen(
         val previewInv = Invoice(
             invoiceType = invoiceType.value,
             invoiceNumber = invoiceNumber.trim().ifBlank { defaultNum },
-            invoiceDateEpoch = System.currentTimeMillis(),
+            invoiceDateEpoch = invoiceDateEpoch,
             partyId = selectedPartyId,
             partyName = selectedParty?.name ?: "Sample Customer",
             partyMobile = selectedParty?.mobile.orEmpty(),
@@ -979,6 +1101,8 @@ fun InvoiceListScreen(
     weeklyOnly: Boolean = false,
     onBack: () -> Unit,
     onCreateNew: () -> Unit,
+    onEditInvoice: (Invoice) -> Unit = {},
+    onDeleteInvoice: (Invoice) -> Unit = {},
     onCancelInvoice: (invoiceId: String, reason: String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -986,6 +1110,7 @@ fun InvoiceListScreen(
     var search by remember { mutableStateOf("") }
     var selectedInvoice by remember { mutableStateOf<Invoice?>(null) }
     var cancelTarget by remember { mutableStateOf<Invoice?>(null) }
+    var deleteTarget by remember { mutableStateOf<Invoice?>(null) }
 
     val weekStart = AccountingCalculator.startOfWeekMillis(System.currentTimeMillis())
     val filtered = remember(invoices, invoiceType, weeklyOnly, search) {
@@ -1067,10 +1192,29 @@ fun InvoiceListScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(FormatUtils.formatInr(inv.grandTotal), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                if (inv.remainingAmount > 0 && !cancelled) {
-                                    Text("Due ${FormatUtils.formatInr(inv.remainingAmount)}", style = MaterialTheme.typography.bodySmall, color = MdCrimson)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(FormatUtils.formatInr(inv.grandTotal), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    if (inv.remainingAmount > 0 && !cancelled) {
+                                        Text("Due ${FormatUtils.formatInr(inv.remainingAmount)}", style = MaterialTheme.typography.bodySmall, color = MdCrimson)
+                                    }
+                                }
+                                if (!cancelled) {
+                                    IconButton(
+                                        onClick = { onEditInvoice(inv) },
+                                        modifier = Modifier.testTag("edit_invoice_${inv.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit Invoice", tint = MdRoyalBlue)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { deleteTarget = inv },
+                                    modifier = Modifier.testTag("delete_invoice_${inv.id}")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete Invoice", tint = MdCrimson)
                                 }
                             }
                         }
@@ -1149,6 +1293,33 @@ fun InvoiceListScreen(
                             Text("Share PDF")
                         }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (inv.status == "ACTIVE") {
+                            OutlinedButton(
+                                onClick = {
+                                    selectedInvoice = null
+                                    onEditInvoice(inv)
+                                },
+                                modifier = Modifier.weight(1f).testTag("dialog_edit_invoice_btn")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Edit Bill")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                selectedInvoice = null
+                                deleteTarget = inv
+                            },
+                            modifier = Modifier.weight(1f).testTag("dialog_delete_invoice_btn")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = MdCrimson, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete", color = MdCrimson)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1188,6 +1359,34 @@ fun InvoiceListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { cancelTarget = null }) { Text("Back") }
+            }
+        )
+    }
+
+    deleteTarget?.let { inv ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete Invoice ${inv.invoiceNumber}?") },
+            text = {
+                Text(
+                    if (inv.status == "ACTIVE") {
+                        "Deleting this active invoice will reverse its stock, party balance, and cash/bank impact, and permanently remove the invoice and linked ledger records."
+                    } else {
+                        "This will permanently remove the cancelled invoice and its linked ledger entries."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteInvoice(inv)
+                        deleteTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_invoice_btn")
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
             }
         )
     }

@@ -7,7 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiBillScannerRepository
 import com.example.data.ai.ScanMediaPage
 import com.example.data.contacts.ContactDeduplicator
-import com.example.data.firebase.BusinessRepository
+import com.example.data.firebase.CloudRecoveryHelper
+import com.example.data.firebase.CloudRecoveryResult
+import com.example.data.local.BusinessDataRepository
+import com.example.data.local.LocalEncryptedVaultRepository
+import com.example.data.local.VaultStorageStats
 import com.example.data.model.AppLanguage
 import com.example.data.model.BankAccount
 import com.example.data.model.Business
@@ -28,7 +32,6 @@ import com.example.data.model.TransactionType
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.domain.AccountingCalculator
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -59,10 +62,14 @@ sealed interface UiEvent {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BusinessViewModel(
-    private val repository: BusinessRepository,
+    private val repository: BusinessDataRepository,
     private val scannerRepository: AiBillScannerRepository,
     val currentUserId: String
 ) : ViewModel() {
+
+    val vaultStats: StateFlow<VaultStorageStats> =
+        (repository as? LocalEncryptedVaultRepository)?.vaultStats
+            ?: MutableStateFlow(VaultStorageStats()).asStateFlow()
 
     private val _events = MutableSharedFlow<UiEvent>()
     val events = _events.asSharedFlow()
@@ -333,10 +340,31 @@ class BusinessViewModel(
         }
     }
 
-    fun adjustStock(productId: String, deltaQty: Double, note: String) {
+    fun adjustStock(
+        productId: String,
+        deltaQty: Double,
+        note: String,
+        unitPurchaseRate: Double? = null,
+        totalPurchaseAmount: Double? = null
+    ) {
         val bizId = activeBusiness.value?.id ?: return
-        runAction("Stock updated") {
-            repository.adjustStock(currentUserId, bizId, productId, deltaQty, note)
+        runAction("Stock & Stock Value updated") {
+            repository.adjustStock(
+                uid = currentUserId,
+                bizId = bizId,
+                productId = productId,
+                deltaQty = deltaQty,
+                note = note,
+                unitPurchaseRate = unitPurchaseRate,
+                totalPurchaseAmount = totalPurchaseAmount
+            )
+        }
+    }
+
+    fun deleteProduct(product: Product) {
+        val bizId = activeBusiness.value?.id ?: return
+        runAction("Product deleted") {
+            repository.deleteProduct(currentUserId, bizId, product)
         }
     }
 
@@ -391,6 +419,59 @@ class BusinessViewModel(
         val bizId = activeBusiness.value?.id ?: return
         runAction("Invoice cancelled & reversed") {
             repository.cancelInvoiceAtomic(currentUserId, bizId, invoiceId, reason)
+        }
+    }
+
+    fun updateInvoice(
+        invoiceId: String,
+        invoiceType: InvoiceType,
+        invoiceNumber: String,
+        invoiceDateEpoch: Long,
+        partyId: String,
+        isGstBill: Boolean,
+        isInterState: Boolean,
+        items: List<InvoiceLineItem>,
+        paidAmount: Double,
+        paymentMode: PaymentMode,
+        bankAccountId: String,
+        notes: String = "",
+        onUpdated: () -> Unit = {}
+    ) {
+        val bizId = activeBusiness.value?.id ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.updateInvoiceAtomic(
+                    uid = currentUserId,
+                    bizId = bizId,
+                    invoiceId = invoiceId,
+                    invoiceNumber = invoiceNumber,
+                    invoiceDateEpoch = invoiceDateEpoch,
+                    partyId = partyId,
+                    isGstBill = isGstBill,
+                    isInterState = isInterState,
+                    items = items,
+                    paidAmount = paidAmount,
+                    paymentMode = paymentMode,
+                    bankAccountId = bankAccountId,
+                    notes = notes
+                )
+                _events.emit(UiEvent.ShowMessage("${invoiceType.name} Invoice updated & saved locally!"))
+                onUpdated()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.emit(UiEvent.ShowMessage(e.localizedMessage ?: "Failed to update invoice"))
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteInvoice(invoiceId: String) {
+        val bizId = activeBusiness.value?.id ?: return
+        runAction("Invoice deleted") {
+            repository.deleteInvoiceAtomic(currentUserId, bizId, invoiceId)
         }
     }
 
@@ -592,6 +673,57 @@ class BusinessViewModel(
         }
     }
 
+    private val _isRecoveringCloud = MutableStateFlow(false)
+    val isRecoveringCloud: StateFlow<Boolean> = _isRecoveringCloud.asStateFlow()
+
+    fun recoverOldCloudData(
+        context: Context,
+        forceAccountPicker: Boolean = false,
+        onComplete: () -> Unit = {}
+    ) {
+        val localRepo = repository as? LocalEncryptedVaultRepository ?: return
+        viewModelScope.launch {
+            _isRecoveringCloud.value = true
+            try {
+                when (
+                    val result = CloudRecoveryHelper.recoverIntoLocalVault(
+                        context = context,
+                        vaultRepository = localRepo,
+                        targetOwnerUid = currentUserId,
+                        forceAccountPicker = forceAccountPicker
+                    )
+                ) {
+                    is CloudRecoveryResult.Success -> {
+                        val s = result.summary
+                        val msg = if (s.businessesImported == 0) {
+                            if (_localLanguage.value == AppLanguage.HI) {
+                                "${s.accountEmail.ifBlank { "इस Google अकाउंट" }} पर कोई पुराना डेटा नहीं मिला।"
+                            } else {
+                                "No old cloud businesses found for ${s.accountEmail.ifBlank { "this Google account" }}."
+                            }
+                        } else {
+                            if (_localLanguage.value == AppLanguage.HI) {
+                                "${s.businessesImported} बिजनेस, ${s.partiesImported} पार्टी, ${s.productsImported} प्रोडक्ट व ${s.invoicesImported} बिल मोबाइल फ़ोल्डर में वापस आ गए!"
+                            } else {
+                                "Restored ${s.businessesImported} business(es), ${s.partiesImported} parties, ${s.productsImported} items & ${s.invoicesImported} invoices to your mobile folder!"
+                            }
+                        }
+                        _events.emit(UiEvent.ShowMessage(msg))
+                        if (s.businessesImported > 0) {
+                            onComplete()
+                        }
+                    }
+                    is CloudRecoveryResult.Cancelled -> Unit
+                    is CloudRecoveryResult.Error -> {
+                        _events.emit(UiEvent.ShowMessage(result.message))
+                    }
+                }
+            } finally {
+                _isRecoveringCloud.value = false
+            }
+        }
+    }
+
     private fun runAction(successMsg: String, block: suspend () -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -609,13 +741,9 @@ class BusinessViewModel(
     }
 
     private fun unwrapAndLog(tag: String, error: Throwable): String {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val rootError = firestoreError ?: error
-        Log.w(TAG, "Error in $tag", rootError)
-        return rootError.localizedMessage ?: "Sync error"
+        if (error is CancellationException) throw error
+        Log.w(TAG, "Error in $tag", error)
+        return error.localizedMessage ?: "Local vault error"
     }
 
     private companion object {

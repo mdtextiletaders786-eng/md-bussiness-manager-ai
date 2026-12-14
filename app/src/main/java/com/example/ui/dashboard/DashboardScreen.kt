@@ -46,7 +46,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
@@ -190,7 +192,8 @@ fun DashboardScreen(
     onAddExpense: () -> Unit,
     onTransactionClick: (TransactionRecord) -> Unit,
     onOpenTransactions: () -> Unit = {},
-    onOpenBusinessProfile: () -> Unit = {}
+    onOpenBusinessProfile: () -> Unit = {},
+    onOpenVaultSecurity: () -> Unit = {}
 ) {
     val strings = stringsFor(language)
     var fabExpanded by remember { mutableStateOf(false) }
@@ -486,8 +489,16 @@ fun DashboardScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(strings.vaultSecurity) },
+                                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null, tint = MdEmerald) },
+                                    onClick = {
+                                        settingsMenuExpanded = false
+                                        onOpenVaultSecurity()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(strings.logout, color = MaterialTheme.colorScheme.error) },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                                     onClick = {
                                         settingsMenuExpanded = false
                                         onLogout()
@@ -1112,6 +1123,7 @@ fun MoreMenuScreen(
     onOpenReports: () -> Unit = {},
     onOpenBusinessProfile: () -> Unit = {},
     onOpenInvoiceSettings: () -> Unit = {},
+    onOpenVaultSecurity: () -> Unit = {},
     onBackupExport: () -> Unit,
     onBackupRestore: () -> Unit,
     onLogout: () -> Unit
@@ -1200,6 +1212,15 @@ fun MoreMenuScreen(
                 testTag = "more_invoice_settings"
             )
         }
+        item {
+            MoreActionRow(
+                title = strings.vaultSecurity,
+                icon = Icons.Default.Security,
+                tint = MdEmerald,
+                onClick = onOpenVaultSecurity,
+                testTag = "more_vault_security"
+            )
+        }
 
         item {
             Spacer(Modifier.height(4.dp))
@@ -1257,7 +1278,7 @@ fun MoreMenuScreen(
         item {
             MoreActionRow(
                 title = strings.logout,
-                icon = Icons.AutoMirrored.Filled.ExitToApp,
+                icon = Icons.Default.Lock,
                 tint = MdCrimson,
                 onClick = onLogout
             )

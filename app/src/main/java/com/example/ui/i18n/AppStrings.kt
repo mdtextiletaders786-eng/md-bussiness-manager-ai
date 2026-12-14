@@ -88,6 +88,7 @@ data class AppStrings(
     val netProfit: String,
     val cogsLabel: String,
     val invoiceSettings: String,
+    val vaultSecurity: String = "Folder Vault & App Lock",
     val logout: String
 )
 
@@ -97,8 +98,8 @@ fun stringsFor(lang: AppLanguage): AppStrings = if (lang == AppLanguage.HI) {
         tagline = "अपने व्यवसाय को स्मार्ट तरीके से संभालें",
         getStarted = "शुरू करें",
         continueWithGoogle = "Google के साथ जारी रखें",
-        loginSubtitle = "सुरक्षित क्लाउड सिंक और ऑटो अकाउंटिंग के लिए लॉगिन करें",
-        authProviderNote = "क्लाउड बैकअप के लिए Google साइन-इन सक्रिय है। मोबाइल OTP / ईमेल लॉगिन Firebase Console से चालू किए जा सकते हैं।",
+        loginSubtitle = "100% ऑफ़लाइन सुरक्षित मोबाइल फ़ोल्डर में ऑटो अकाउंटिंग",
+        authProviderNote = "आपका सारा डेटा केवल आपके मोबाइल के सुरक्षित फ़ोल्डर (MD Business Manager) में सेव रहता है, इंटरनेट पर नहीं।",
         navDashboard = "होम",
         navTransactions = "लेन-देन",
         navParties = "पार्टीज़",
@@ -172,7 +173,8 @@ fun stringsFor(lang: AppLanguage): AppStrings = if (lang == AppLanguage.HI) {
         netProfit = "शुद्ध लाभ",
         cogsLabel = "बेचे गए माल की लागत (COGS)",
         invoiceSettings = "इनवॉइस सेटिंग्स",
-        logout = "लॉगआउट"
+        vaultSecurity = "फ़ोल्डर सुरक्षा और ऐप लॉक",
+        logout = "ऐप लॉक करें"
     )
 } else {
     AppStrings(
@@ -180,8 +182,8 @@ fun stringsFor(lang: AppLanguage): AppStrings = if (lang == AppLanguage.HI) {
         tagline = "Manage Your Business Smarter",
         getStarted = "Get Started",
         continueWithGoogle = "Continue with Google",
-        loginSubtitle = "Sign in to sync invoices, stock & accounts securely in the cloud",
-        authProviderNote = "Google Sign-In is active for instant cloud sync. Mobile OTP & Email/Password providers can be enabled in Firebase Console.",
+        loginSubtitle = "100% offline accounting secured inside your encrypted mobile folder",
+        authProviderNote = "All business data stays encrypted on your mobile device inside the MD Business Manager folder with zero internet storage.",
         navDashboard = "Home",
         navTransactions = "Transactions",
         navParties = "Parties",
@@ -255,6 +257,7 @@ fun stringsFor(lang: AppLanguage): AppStrings = if (lang == AppLanguage.HI) {
         netProfit = "Net Profit",
         cogsLabel = "Cost of Goods Sold (COGS)",
         invoiceSettings = "Invoice Settings",
-        logout = "Logout"
+        vaultSecurity = "Folder Vault & App Lock",
+        logout = "Lock App"
     )
 }

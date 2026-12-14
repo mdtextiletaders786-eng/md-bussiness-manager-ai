@@ -50,6 +50,7 @@
         }
       ],
       "icon": "build/icon.png",
+      "signAndEditExecutable": false,
       "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
     },
     "nsis": {

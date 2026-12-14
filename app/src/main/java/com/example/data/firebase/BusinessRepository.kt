@@ -37,6 +37,7 @@ import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
 
 class InsufficientStockException(val productName: String, val available: Double, val requested: Double) :
@@ -621,6 +622,28 @@ class BusinessRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteProduct(uid: String, bizId: String, product: Product) {
+        require(product.id.isNotBlank()) { "Product ID required" }
+        val prodRef = productsCol(uid, bizId).document(product.id)
+        try {
+            val movSnaps = stockMovementsCol(uid, bizId)
+                .whereEqualTo("productId", product.id)
+                .get()
+                .await()
+            val refs = movSnaps.documents.map { it.reference } + prodRef
+            for (chunk in refs.chunked(450)) {
+                db.runBatch { batch ->
+                    chunk.forEach { batch.delete(it) }
+                }.await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, prodRef.path)
+            throw e
+        }
+    }
+
     /**
      * Atomically saves a Sale or Purchase invoice, updates all affected Product stocks & WAC,
      * updates Party balance, updates Cash or Bank Account balance, writes StockMovement logs,
@@ -1093,6 +1116,521 @@ class BusinessRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, invRef.path)
+            throw e
+        }
+    }
+
+    /**
+     * Atomically updates an ACTIVE invoice: reverses prior stock/WAC/cash/bank/party impact,
+     * applies the edited invoice values, and updates linked ledger transaction records.
+     */
+    suspend fun updateInvoiceAtomic(
+        uid: String,
+        bizId: String,
+        invoiceId: String,
+        invoiceNumber: String,
+        invoiceDateEpoch: Long,
+        partyId: String,
+        isGstBill: Boolean,
+        isInterState: Boolean,
+        items: List<InvoiceLineItem>,
+        paidAmount: Double,
+        paymentMode: PaymentMode,
+        bankAccountId: String,
+        notes: String
+    ) {
+        require(invoiceId.isNotBlank()) { "Invoice ID is required." }
+        require(items.isNotEmpty()) { "Invoice must contain at least one item." }
+        val cleanNumber = invoiceNumber.trim().take(60)
+        require(cleanNumber.isNotBlank()) { "Invoice number is required." }
+
+        val invRef = invoicesCol(uid, bizId).document(invoiceId)
+        val bizRef = businessDoc(uid, bizId)
+
+        try {
+            val preSnap = invRef.get().await()
+            val preInv = preSnap.toObject(Invoice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Invoice not found")
+            require(preInv.status == "ACTIVE") { "Cancelled invoices cannot be edited." }
+
+            val existingDup = invoicesCol(uid, bizId)
+                .whereEqualTo("invoiceNumber", cleanNumber)
+                .whereEqualTo("invoiceType", preInv.invoiceType)
+                .whereEqualTo("status", "ACTIVE")
+                .get()
+                .await()
+            if (existingDup.documents.any { it.id != invoiceId }) {
+                throw DuplicateInvoiceException(cleanNumber)
+            }
+
+            val oldTxSnaps = transactionsCol(uid, bizId)
+                .whereEqualTo("referenceId", invoiceId)
+                .get()
+                .await()
+
+            db.runTransaction { tx ->
+                // --- READ PHASE (all reads before writes) ---
+                val inv = tx.get(invRef)
+                    .toObject(Invoice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: throw IllegalStateException("Invoice not found")
+                require(inv.status == "ACTIVE") { "Cancelled invoices cannot be edited." }
+                val isSale = inv.invoiceType == InvoiceType.SALE.value
+
+                val biz = tx.get(bizRef)
+                    .toObject(Business::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: throw IllegalStateException("Business not found")
+
+                val oldPartyRef = partiesCol(uid, bizId).document(inv.partyId)
+                val newPartyRef = partiesCol(uid, bizId).document(partyId)
+                val oldParty = tx.get(oldPartyRef)
+                    .toObject(Party::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val newParty = if (partyId == inv.partyId) {
+                    oldParty ?: throw IllegalStateException("Party not found")
+                } else {
+                    tx.get(newPartyRef)
+                        .toObject(Party::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: throw IllegalStateException("Selected party not found")
+                }
+
+                val expectedPartyType = if (isSale) PartyType.CUSTOMER.value else PartyType.SUPPLIER.value
+                require(newParty.partyType == expectedPartyType) {
+                    "Party type mismatch: expected $expectedPartyType"
+                }
+
+                val oldBankId = if (inv.paymentMode == PaymentMode.BANK.value && inv.bankAccountId.isNotBlank() && inv.paidAmount > 0.0) {
+                    inv.bankAccountId
+                } else ""
+                val newBankId = if (paymentMode == PaymentMode.BANK && bankAccountId.isNotBlank() && paidAmount > 0.0) {
+                    bankAccountId
+                } else ""
+                val bankIds = listOf(oldBankId, newBankId).filter { it.isNotBlank() }.distinct()
+                val bankMap = bankIds.associateWith { bid ->
+                    tx.get(bankAccountsCol(uid, bizId).document(bid))
+                        .toObject(BankAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+
+                val allPids = (inv.items.map { it.productId } + items.map { it.productId })
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val prodMap = allPids.associateWith { pid ->
+                    tx.get(productsCol(uid, bizId).document(pid))
+                        .toObject(Product::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+
+                // --- COMPUTE PHASE ---
+                var totalCogs = 0.0
+                val finalizedItems = mutableListOf<InvoiceLineItem>()
+                val stockMovementWrites = mutableListOf<Pair<String, Map<String, Any>>>()
+                val prodUpdates = mutableListOf<Pair<String, Map<String, Any>>>()
+
+                for (pid in allPids) {
+                    val prod = prodMap[pid]
+                    val newLinesForPid = items.filter { it.productId == pid }
+                    if (prod == null) {
+                        if (newLinesForPid.isNotEmpty()) {
+                            throw IllegalStateException("Product $pid not found")
+                        }
+                        continue
+                    }
+
+                    val oldLinesForPid = inv.items.filter { it.productId == pid }
+                    val oldQty = oldLinesForPid.sumOf { it.quantity }
+                    val newQty = newLinesForPid.sumOf { it.quantity }
+
+                    val finalStock: Double
+                    val finalAvgCost: Double
+                    val finalPurchasePrice: Double
+
+                    if (isSale) {
+                        val restoredStock = prod.currentStock + oldQty
+                        if (restoredStock + 1e-6 < newQty) {
+                            throw InsufficientStockException(prod.name, restoredStock, newQty)
+                        }
+                        finalStock = AccountingCalculator.round2(max(0.0, restoredStock - newQty))
+                        finalAvgCost = prod.avgCostPrice
+                        finalPurchasePrice = prod.purchasePrice
+
+                        for (rawItem in newLinesForPid) {
+                            val computed = AccountingCalculator.computeLineItem(
+                                productId = prod.id,
+                                productCode = prod.code,
+                                productName = prod.name,
+                                unit = rawItem.unit.ifBlank { prod.unit },
+                                quantity = rawItem.quantity,
+                                rate = rawItem.rate,
+                                discountAmount = rawItem.discountAmount,
+                                gstPercent = rawItem.gstPercent,
+                                isGstBill = isGstBill,
+                                costAtSale = prod.avgCostPrice
+                            )
+                            totalCogs += AccountingCalculator.round2(prod.avgCostPrice * rawItem.quantity)
+                            finalizedItems.add(computed)
+                        }
+                    } else {
+                        val oldNetCostTotal = oldLinesForPid.sumOf {
+                            max(0.0, it.quantity * it.rate - it.discountAmount)
+                        }
+                        val baseStock = prod.currentStock - oldQty
+                        if (baseStock + newQty < -1e-6) {
+                            throw InsufficientStockException(prod.name, prod.currentStock, max(0.0, oldQty - newQty))
+                        }
+                        val prevTotalVal = prod.currentStock * prod.avgCostPrice - oldNetCostTotal
+                        var runningAvg = if (baseStock > 0.0 && prevTotalVal > 0.0) {
+                            AccountingCalculator.round2(prevTotalVal / baseStock)
+                        } else {
+                            prod.purchasePrice
+                        }
+                        var wacQty = max(0.0, baseStock)
+                        var latestPurchaseRate = if (newLinesForPid.isEmpty()) runningAvg else prod.purchasePrice
+
+                        for (rawItem in newLinesForPid) {
+                            val computed = AccountingCalculator.computeLineItem(
+                                productId = prod.id,
+                                productCode = prod.code,
+                                productName = prod.name,
+                                unit = rawItem.unit.ifBlank { prod.unit },
+                                quantity = rawItem.quantity,
+                                rate = rawItem.rate,
+                                discountAmount = rawItem.discountAmount,
+                                gstPercent = rawItem.gstPercent,
+                                isGstBill = isGstBill,
+                                costAtSale = rawItem.rate
+                            )
+                            val netUnitCost = if (rawItem.quantity > 0.0) {
+                                max(0.0, (rawItem.quantity * rawItem.rate - rawItem.discountAmount) / rawItem.quantity)
+                            } else rawItem.rate
+                            runningAvg = AccountingCalculator.computeNewWeightedAverageCost(
+                                existingQty = wacQty,
+                                existingAvgCost = runningAvg,
+                                incomingQty = rawItem.quantity,
+                                incomingUnitCost = netUnitCost
+                            )
+                            wacQty = AccountingCalculator.round2(wacQty + rawItem.quantity)
+                            latestPurchaseRate = AccountingCalculator.round2(netUnitCost)
+                            finalizedItems.add(computed)
+                        }
+
+                        finalStock = AccountingCalculator.round2(max(0.0, baseStock + newQty))
+                        finalAvgCost = runningAvg
+                        finalPurchasePrice = latestPurchaseRate
+                    }
+
+                    val finalStockVal = AccountingCalculator.round2(finalStock * finalAvgCost)
+                    prodUpdates.add(
+                        pid to mapOf(
+                            "purchasePrice" to finalPurchasePrice,
+                            "avgCostPrice" to finalAvgCost,
+                            "currentStock" to finalStock,
+                            "stockValue" to finalStockVal,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+
+                    val netDelta = AccountingCalculator.round2(finalStock - prod.currentStock)
+                    if (abs(netDelta) > 0.0001) {
+                        val movId = "mov_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                        stockMovementWrites.add(
+                            movId to mapOf(
+                                "userId" to uid,
+                                "businessId" to bizId,
+                                "productId" to prod.id,
+                                "productName" to prod.name,
+                                "movementType" to StockMovementType.ADJUSTMENT.value,
+                                "quantityDelta" to netDelta,
+                                "unitCost" to finalAvgCost,
+                                "balanceAfter" to finalStock,
+                                "referenceId" to inv.id,
+                                "note" to "Edited $cleanNumber",
+                                "movementDateEpoch" to invoiceDateEpoch,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val subtotal = AccountingCalculator.round2(finalizedItems.sumOf { it.quantity * it.rate })
+                val totalDiscount = AccountingCalculator.round2(finalizedItems.sumOf { it.discountAmount })
+                val totalGst = AccountingCalculator.round2(finalizedItems.sumOf { it.gstAmount })
+                val grandTotal = AccountingCalculator.round2(finalizedItems.sumOf { it.lineTotal })
+                val effectivePaid = if (paymentMode == PaymentMode.CREDIT) 0.0 else paidAmount.coerceIn(0.0, grandTotal)
+                val remaining = AccountingCalculator.round2(max(0.0, grandTotal - effectivePaid))
+                val effectiveMode = if (effectivePaid <= 0.0) PaymentMode.CREDIT else paymentMode
+
+                // Cash & Bank reconciliation
+                var nextCash = biz.cashBalance
+                var nextTotalBank = biz.totalBankBalance
+                val bankBalances = bankMap.mapValues { (_, b) -> b?.currentBalance ?: 0.0 }.toMutableMap()
+
+                if (inv.paidAmount > 0.0) {
+                    val revSign = if (isSale) -1.0 else 1.0
+                    if (inv.paymentMode == PaymentMode.CASH.value) {
+                        nextCash = AccountingCalculator.round2(nextCash + revSign * inv.paidAmount)
+                    } else if (oldBankId.isNotBlank() && bankMap[oldBankId] != null) {
+                        bankBalances[oldBankId] = AccountingCalculator.round2((bankBalances[oldBankId] ?: 0.0) + revSign * inv.paidAmount)
+                        nextTotalBank = AccountingCalculator.round2(nextTotalBank + revSign * inv.paidAmount)
+                    }
+                }
+
+                val resolvedBankId = if (effectiveMode == PaymentMode.BANK && newBankId.isNotBlank() && bankMap[newBankId] != null) {
+                    newBankId
+                } else ""
+
+                if (effectivePaid > 0.0) {
+                    val newSign = if (isSale) 1.0 else -1.0
+                    if (effectiveMode == PaymentMode.CASH) {
+                        nextCash = AccountingCalculator.round2(nextCash + newSign * effectivePaid)
+                    } else if (resolvedBankId.isNotBlank()) {
+                        bankBalances[resolvedBankId] = AccountingCalculator.round2((bankBalances[resolvedBankId] ?: 0.0) + newSign * effectivePaid)
+                        nextTotalBank = AccountingCalculator.round2(nextTotalBank + newSign * effectivePaid)
+                    }
+                }
+
+                // Party balance reconciliation (accumulate per partyId so same-party edits write once)
+                data class PartyBal(var curr: Double, var vol: Double, var set: Double)
+                val partyBals = mutableMapOf<String, PartyBal>()
+                if (oldParty != null) {
+                    partyBals[oldParty.id] = PartyBal(oldParty.currentBalance, oldParty.totalVolume, oldParty.totalSettled)
+                }
+                if (newParty.id !in partyBals) {
+                    partyBals[newParty.id] = PartyBal(newParty.currentBalance, newParty.totalVolume, newParty.totalSettled)
+                }
+                partyBals[inv.partyId]?.let { b ->
+                    b.curr = AccountingCalculator.round2(b.curr - inv.remainingAmount)
+                    b.vol = AccountingCalculator.round2(max(0.0, b.vol - inv.grandTotal))
+                    b.set = AccountingCalculator.round2(max(0.0, b.set - inv.paidAmount))
+                }
+                partyBals[newParty.id]?.let { b ->
+                    b.curr = AccountingCalculator.round2(b.curr + remaining)
+                    b.vol = AccountingCalculator.round2(b.vol + grandTotal)
+                    b.set = AccountingCalculator.round2(b.set + effectivePaid)
+                }
+
+                // --- WRITE PHASE ---
+                for ((pid, pUpdate) in prodUpdates) {
+                    tx.update(productsCol(uid, bizId).document(pid), pUpdate)
+                }
+
+                for ((bid, bal) in bankBalances) {
+                    if (bankMap[bid] != null) {
+                        tx.update(
+                            bankAccountsCol(uid, bizId).document(bid),
+                            mapOf(
+                                "currentBalance" to bal,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                tx.update(
+                    bizRef,
+                    mapOf(
+                        "cashBalance" to nextCash,
+                        "totalBankBalance" to nextTotalBank,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                for ((pidKey, pBal) in partyBals) {
+                    tx.update(
+                        partiesCol(uid, bizId).document(pidKey),
+                        mapOf(
+                            "currentBalance" to pBal.curr,
+                            "totalVolume" to pBal.vol,
+                            "totalSettled" to pBal.set,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                tx.update(
+                    invRef,
+                    mapOf(
+                        "invoiceNumber" to cleanNumber,
+                        "invoiceDateEpoch" to invoiceDateEpoch,
+                        "partyId" to newParty.id,
+                        "partyName" to newParty.name,
+                        "partyMobile" to newParty.mobile,
+                        "isGstBill" to isGstBill,
+                        "isInterState" to isInterState,
+                        "items" to finalizedItems.map { it.toMap() },
+                        "subtotal" to subtotal,
+                        "totalDiscount" to totalDiscount,
+                        "totalGst" to totalGst,
+                        "grandTotal" to grandTotal,
+                        "paidAmount" to effectivePaid,
+                        "remainingAmount" to remaining,
+                        "cogsTotal" to AccountingCalculator.round2(totalCogs),
+                        "paymentMode" to effectiveMode.value,
+                        "bankAccountId" to resolvedBankId,
+                        "notes" to notes.trim().take(500),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                for ((movId, payload) in stockMovementWrites) {
+                    tx.set(stockMovementsCol(uid, bizId).document(movId), payload)
+                }
+
+                oldTxSnaps.documents.take(50).forEach { tx.delete(it.reference) }
+                val newTxId = "tx_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                tx.set(
+                    transactionsCol(uid, bizId).document(newTxId),
+                    mapOf(
+                        "userId" to uid,
+                        "businessId" to bizId,
+                        "txType" to if (isSale) TransactionType.SALE.value else TransactionType.PURCHASE.value,
+                        "referenceId" to inv.id,
+                        "partyId" to newParty.id,
+                        "partyName" to newParty.name,
+                        "bankAccountId" to resolvedBankId,
+                        "category" to if (isSale) "Sales Bill" else "Purchase Bill",
+                        "amount" to grandTotal,
+                        "paymentMode" to effectiveMode.value,
+                        "note" to "$cleanNumber • Paid ₹${effectivePaid.toLong()} / Bal ₹${remaining.toLong()}",
+                        "txDateEpoch" to invoiceDateEpoch,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InsufficientStockException) {
+            throw e
+        } catch (e: DuplicateInvoiceException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, invRef.path)
+            throw e
+        }
+    }
+
+    /**
+     * Permanently deletes an invoice. If ACTIVE, atomically reverses stock, party balance,
+     * and cash/bank balances first; also cleans up linked transactions and stock movements.
+     */
+    suspend fun deleteInvoiceAtomic(uid: String, bizId: String, invoiceId: String) {
+        val invRef = invoicesCol(uid, bizId).document(invoiceId)
+        val bizRef = businessDoc(uid, bizId)
+        try {
+            val linkedTxSnaps = transactionsCol(uid, bizId)
+                .whereEqualTo("referenceId", invoiceId)
+                .get()
+                .await()
+            val linkedMovSnaps = stockMovementsCol(uid, bizId)
+                .whereEqualTo("referenceId", invoiceId)
+                .get()
+                .await()
+
+            val txRefs = linkedTxSnaps.documents.map { it.reference }
+            val movRefs = linkedMovSnaps.documents.map { it.reference }
+
+            db.runTransaction { tx ->
+                val invSnap = tx.get(invRef)
+                val inv = invSnap.toObject(Invoice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return@runTransaction
+
+                if (inv.status == "ACTIVE") {
+                    val biz = tx.get(bizRef)
+                        .toObject(Business::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: throw IllegalStateException("Business not found")
+
+                    val partyRef = partiesCol(uid, bizId).document(inv.partyId)
+                    val party = tx.get(partyRef)
+                        .toObject(Party::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+                    val useBank = inv.paymentMode == PaymentMode.BANK.value &&
+                        inv.bankAccountId.isNotBlank() && inv.paidAmount > 0.0
+                    val bankRef = if (useBank) bankAccountsCol(uid, bizId).document(inv.bankAccountId) else null
+                    val bankAccount = bankRef?.let {
+                        tx.get(it).toObject(BankAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+
+                    val distinctPids = inv.items.map { it.productId }.filter { it.isNotBlank() }.distinct()
+                    val productMap = distinctPids.associateWith { pid ->
+                        tx.get(productsCol(uid, bizId).document(pid))
+                            .toObject(Product::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+
+                    val isSale = inv.invoiceType == InvoiceType.SALE.value
+                    val qtyByProduct = inv.items.groupBy { it.productId }.mapValues { e -> e.value.sumOf { it.quantity } }
+
+                    for (pid in distinctPids) {
+                        val prod = productMap[pid] ?: continue
+                        val qty = qtyByProduct[pid] ?: 0.0
+                        val delta = if (isSale) qty else -qty
+                        val nextStock = AccountingCalculator.round2(prod.currentStock + delta)
+                        if (nextStock < 0.0) {
+                            throw InsufficientStockException(prod.name, prod.currentStock, qty)
+                        }
+                        val nextVal = AccountingCalculator.round2(nextStock * prod.avgCostPrice)
+                        tx.update(
+                            productsCol(uid, bizId).document(pid),
+                            mapOf(
+                                "currentStock" to nextStock,
+                                "stockValue" to nextVal,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+
+                    if (inv.paidAmount > 0.0) {
+                        var nextCash = biz.cashBalance
+                        var nextTotalBank = biz.totalBankBalance
+                        val reverseSign = if (isSale) -1.0 else 1.0
+                        if (inv.paymentMode == PaymentMode.CASH.value) {
+                            nextCash = AccountingCalculator.round2(nextCash + reverseSign * inv.paidAmount)
+                        } else if (bankRef != null && bankAccount != null) {
+                            val nextBankBal = AccountingCalculator.round2(bankAccount.currentBalance + reverseSign * inv.paidAmount)
+                            nextTotalBank = AccountingCalculator.round2(nextTotalBank + reverseSign * inv.paidAmount)
+                            tx.update(
+                                bankRef,
+                                mapOf(
+                                    "currentBalance" to nextBankBal,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        tx.update(
+                            bizRef,
+                            mapOf(
+                                "cashBalance" to nextCash,
+                                "totalBankBalance" to nextTotalBank,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+
+                    if (party != null) {
+                        tx.update(
+                            partyRef,
+                            mapOf(
+                                "currentBalance" to AccountingCalculator.round2(party.currentBalance - inv.remainingAmount),
+                                "totalVolume" to AccountingCalculator.round2(max(0.0, party.totalVolume - inv.grandTotal)),
+                                "totalSettled" to AccountingCalculator.round2(max(0.0, party.totalSettled - inv.paidAmount)),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                tx.delete(invRef)
+                txRefs.take(150).forEach { tx.delete(it) }
+                movRefs.take(150).forEach { tx.delete(it) }
+            }.await()
+
+            val extraCleanup = txRefs.drop(150) + movRefs.drop(150)
+            for (chunk in extraCleanup.chunked(450)) {
+                db.runBatch { b -> chunk.forEach { b.delete(it) } }.await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InsufficientStockException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, invRef.path)
             throw e
         }
     }

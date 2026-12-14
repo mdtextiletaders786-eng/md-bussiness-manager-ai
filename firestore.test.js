@@ -238,8 +238,10 @@ test("Shadow update with ghost field and invalid invoice mutations are rejected"
   );
 });
 
-test("Owner can create product, invoice, transaction, stockMovement, and cancel active invoice only", async () => {
+test("Owner can create, edit, cancel, and delete invoice; cross-user delete rejected", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/businesses/${BIZ_ID}/invoices/inv_1`).set({
       userId: ALICE_UID,
@@ -267,6 +269,25 @@ test("Owner can create product, invoice, transaction, stockMovement, and cancel 
     })
   );
 
+  // Edit active invoice (date, items, totals) succeeds for owner
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/businesses/${BIZ_ID}/invoices/inv_1`).update({
+      invoiceNumber: "INV-001A",
+      invoiceDateEpoch: 1700086400000,
+      subtotal: 2000,
+      grandTotal: 2100,
+      paidAmount: 2100,
+      remainingAmount: 0,
+      notes: "Updated date and qty",
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Cross-user delete rejected
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/businesses/${BIZ_ID}/invoices/inv_1`).delete()
+  );
+
   // Cancel active invoice
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/businesses/${BIZ_ID}/invoices/inv_1`).update({
@@ -284,8 +305,8 @@ test("Owner can create product, invoice, transaction, stockMovement, and cancel 
     })
   );
 
-  // Delete invoice rejected (audit trail protection)
-  await assertFails(
+  // Owner can delete invoice cleanly
+  await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/businesses/${BIZ_ID}/invoices/inv_1`).delete()
   );
 });

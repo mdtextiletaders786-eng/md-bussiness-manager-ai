@@ -105,6 +105,23 @@ export function startOfYearMillis(epoch = Date.now()) {
   return d.getTime();
 }
 
+export function toInputDateValue(epoch = Date.now()) {
+  const d = new Date(epoch > 0 ? epoch : Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function fromInputDateValue(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return Date.now();
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return Date.now();
+  const [y, m, day] = parts;
+  const d = new Date(y, m - 1, day, 12, 0, 0, 0);
+  return Number.isNaN(d.getTime()) ? Date.now() : d.getTime();
+}
+
 export function computeDashboardSummary({
   cashBalance = 0,
   totalBankBalance = 0,
