@@ -9,9 +9,9 @@
     "build:renderer": "vite build",
     "start": "npm run build:renderer && electron .",
     "test": "node --test tests/accounting.test.mjs",
-    "dist:win": "npm run build:renderer && electron-builder --win nsis portable",
-    "dist:win-exe": "npm run build:renderer && electron-builder --win nsis",
-    "dist:win-msix": "npm run build:renderer && electron-builder --win appx"
+    "dist:win": "npm run build:renderer && electron-builder --win nsis portable --publish never",
+    "dist:win-exe": "npm run build:renderer && electron-builder --win nsis --publish never",
+    "dist:win-msix": "npm run build:renderer && electron-builder --win appx --publish never"
   },
   "dependencies": {
     "firebase": "^11.4.0"
@@ -32,6 +32,7 @@
     "files": [
       "electron/**/*",
       "dist-renderer/**/*",
+      "build/icon.png",
       "package.json"
     ],
     "win": {
@@ -49,9 +50,8 @@
           ]
         }
       ],
-      "icon": "build/icon.png",
-      "signAndEditExecutable": false,
-      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
@@ -59,8 +59,14 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
       "shortcutName": "MD Business Manager",
-      "uninstallDisplayName": "MD Business Manager"
+      "uninstallDisplayName": "MD Business Manager",
+      "artifactName": "${productName}-${version}-${arch}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${arch}-Portable.${ext}"
     },
     "appx": {
       "identityName": "MDBusinessManager.Desktop",
