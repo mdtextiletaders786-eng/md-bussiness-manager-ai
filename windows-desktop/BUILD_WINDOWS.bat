@@ -17,10 +17,14 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-if not exist "build" mkdir "build"
-if exist "..\app\src\main\res\drawable-nodpi\ic_launcher_logo.png" (
-    copy /Y "..\app\src\main\res\drawable-nodpi\ic_launcher_logo.png" "build\icon.png" >nul
-    echo [OK] Copied launcher icon to windows-desktop\build\icon.png
+if not exist "assets" mkdir "assets"
+if not exist "assets\icon.png" if exist "..\app\src\main\res\drawable-nodpi\ic_launcher_logo.png" (
+    copy /Y "..\app\src\main\res\drawable-nodpi\ic_launcher_logo.png" "assets\icon.png" >nul
+    echo [OK] Copied launcher icon to windows-desktop\assets\icon.png
+)
+if not exist "assets\icon.ico" if exist "assets\icon.png" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.Drawing; $src=[System.Drawing.Image]::FromFile((Resolve-Path 'assets\icon.png')); $bmp=New-Object System.Drawing.Bitmap(256,256); $g=[System.Drawing.Graphics]::FromImage($bmp); $g.DrawImage($src,0,0,256,256); $ms=New-Object System.IO.MemoryStream; $bmp.Save($ms,[System.Drawing.Imaging.ImageFormat]::Png); $png=$ms.ToArray(); $g.Dispose(); $bmp.Dispose(); $src.Dispose(); $fs=[System.IO.File]::Create('assets\icon.ico'); $bw=New-Object System.IO.BinaryWriter($fs); $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$png.Length); $bw.Write([uint32]22); $bw.Write($png); $bw.Dispose(); $fs.Dispose()"
+    echo [OK] Generated windows-desktop\assets\icon.ico
 )
 
 echo [1/3] Installing npm dependencies...
@@ -31,7 +35,7 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [2/3] Running accounting & formatting tests...
+echo [2/3] Running accounting and formatting tests...
 call npm test
 if %errorlevel% neq 0 (
     echo [ERROR] Unit tests failed.
@@ -39,7 +43,7 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [3/3] Preparing Windows signing cache & building EXE...
+echo [3/3] Preparing Windows signing cache and building EXE...
 set CSC_IDENTITY_AUTO_DISCOVERY=false
 set "WIN_CODESIGN_DIR=%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0"
 if not exist "%WIN_CODESIGN_DIR%\rcedit-x64.exe" (

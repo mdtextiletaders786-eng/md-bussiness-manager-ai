@@ -28,12 +28,12 @@
     "copyright": "Copyright © 2026 MD Business Manager",
     "directories": {
       "output": "dist-installer",
-      "buildResources": "build"
+      "buildResources": "assets"
     },
     "files": [
       "electron/**/*",
       "dist-renderer/**/*",
-      "build/icon.png",
+      "assets/icon.png",
       "package.json"
     ],
     "win": {
@@ -51,7 +51,7 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "assets/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -59,8 +59,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "shortcutName": "MD Business Manager",
       "uninstallDisplayName": "MD Business Manager",
       "artifactName": "${productName}-${version}-${arch}-Setup.${ext}"

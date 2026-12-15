@@ -4,7 +4,7 @@ const http = require('http');
 const fs = require('fs');
 
 const RENDERER_DIR = path.join(__dirname, '..', 'dist-renderer');
-const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
+const ICON_PATH = path.join(__dirname, '..', 'assets', 'icon.png');
 const PREFERRED_PORT = 45890;
 
 let localServer = null;

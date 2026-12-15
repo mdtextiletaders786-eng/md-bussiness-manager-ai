@@ -26,9 +26,27 @@ jobs:
       - name: Prepare Windows app icon
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path windows-desktop/build | Out-Null
-          if ((!(Test-Path "windows-desktop/build/icon.png")) -and (Test-Path "app/src/main/res/drawable-nodpi/ic_launcher_logo.png")) {
-            Copy-Item "app/src/main/res/drawable-nodpi/ic_launcher_logo.png" "windows-desktop/build/icon.png" -Force
+          New-Item -ItemType Directory -Force -Path windows-desktop/assets | Out-Null
+          if ((!(Test-Path "windows-desktop/assets/icon.png")) -and (Test-Path "app/src/main/res/drawable-nodpi/ic_launcher_logo.png")) {
+            Copy-Item "app/src/main/res/drawable-nodpi/ic_launcher_logo.png" "windows-desktop/assets/icon.png" -Force
+          }
+          if ((!(Test-Path "windows-desktop/assets/icon.ico")) -and (Test-Path "windows-desktop/assets/icon.png")) {
+            Add-Type -AssemblyName System.Drawing
+            $src = [System.Drawing.Image]::FromFile((Resolve-Path "windows-desktop/assets/icon.png"))
+            $bmp = New-Object System.Drawing.Bitmap(256, 256)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.DrawImage($src, 0, 0, 256, 256)
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $png = $ms.ToArray()
+            $g.Dispose(); $bmp.Dispose(); $src.Dispose()
+            $fs = [System.IO.File]::Create("windows-desktop/assets/icon.ico")
+            $bw = New-Object System.IO.BinaryWriter($fs)
+            $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1)
+            $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0)
+            $bw.Write([uint16]1); $bw.Write([uint16]32)
+            $bw.Write([uint32]$png.Length); $bw.Write([uint32]22); $bw.Write($png)
+            $bw.Dispose(); $fs.Dispose()
           }
 
       - name: Prepare winCodeSign cache (avoid Windows symlink error)
