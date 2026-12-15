@@ -39,10 +39,22 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [3/3] Building Windows 10/11 NSIS Installer (.exe) and Portable (.exe)...
+echo [3/3] Preparing Windows signing cache & building EXE...
+set CSC_IDENTITY_AUTO_DISCOVERY=false
+set "WIN_CODESIGN_DIR=%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0"
+if not exist "%WIN_CODESIGN_DIR%\rcedit-x64.exe" (
+    if not exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" mkdir "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign"
+    mkdir "%WIN_CODESIGN_DIR%" >nul 2>nul
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z' -OutFile '%TEMP%\winCodeSign-2.6.0.7z'"
+    if exist "node_modules\7zip-bin\win\x64\7za.exe" (
+        "node_modules\7zip-bin\win\x64\7za.exe" x -y -o"%WIN_CODESIGN_DIR%" "%TEMP%\winCodeSign-2.6.0.7z" >nul 2>nul
+    )
+    del /q "%TEMP%\winCodeSign-2.6.0.7z" >nul 2>nul
+)
+
 call npm run dist:win
 if %errorlevel% neq 0 (
-    echo [ERROR] Electron Builder failed.
+    echo [ERROR] Electron Builder failed. Try right-clicking BUILD_WINDOWS.bat and choosing "Run as administrator".
     pause
     exit /b 1
 )
