@@ -31,6 +31,26 @@ jobs:
             Copy-Item "app/src/main/res/drawable-nodpi/ic_launcher_logo.png" "windows-desktop/build/icon.png" -Force
           }
 
+      - name: Prepare winCodeSign cache (avoid Windows symlink error)
+        shell: pwsh
+        run: |
+          $cacheDir = "$env:LOCALAPPDATA\electron-builder\Cache\winCodeSign"
+          $version = "winCodeSign-2.6.0"
+          $targetPath = "$cacheDir\$version"
+          if (!(Test-Path "$targetPath\rcedit-x64.exe")) {
+            New-Item -ItemType Directory -Force -Path $targetPath | Out-Null
+            $url = "https://github.com/electron-userland/electron-builder-binaries/releases/download/$version/$version.7z"
+            $archive = "$env:TEMP\$version.7z"
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+            if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+            & $sevenZip x $archive "-o$targetPath" -y | Out-Null
+            if ($LASTEXITCODE -gt 2 -or !(Test-Path "$targetPath\rcedit-x64.exe")) {
+              throw "winCodeSign extract failed (exit $LASTEXITCODE)"
+            }
+            Remove-Item $archive -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Install dependencies
         working-directory: windows-desktop
         run: npm install
@@ -47,6 +67,7 @@ jobs:
         working-directory: windows-desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          DEBUG: electron-builder
         run: npx electron-builder --win nsis portable --publish never
 
       - name: Upload Windows EXE Installer Artifacts

@@ -2,6 +2,7 @@
   "name": "md-business-manager-desktop",
   "productName": "MD Business Manager",
   "version": "1.0.0",
+  "author": "MD Business Manager",
   "description": "Cross-platform Windows Desktop companion for MD Business Manager with real-time Firebase Auth & Firestore cloud sync.",
   "main": "electron/main.js",
   "scripts": {
@@ -50,8 +51,7 @@
           ]
         }
       ],
-      "icon": "build/icon.ico",
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
