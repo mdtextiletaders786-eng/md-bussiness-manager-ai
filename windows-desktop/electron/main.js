@@ -11,6 +11,18 @@ let localServer = null;
 let serverUrl = null;
 let mainWindow = null;
 
+function getLocalVaultDir() {
+  const dir = path.join(app.getPath('userData'), 'MD Business Manager');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function getLocalVaultFile() {
+  return path.join(getLocalVaultDir(), 'vault_data.json');
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -28,6 +40,32 @@ function startStaticServer() {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const cleanPath = decodeURIComponent((req.url || '/').split('?')[0]);
+
+      if (req.method === 'POST' && cleanPath === '/__oauth_callback') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 1024 * 64) req.destroy();
+        });
+        req.on('end', () => {
+          try {
+            const payload = JSON.parse(body || '{}');
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('oauth:google-result', payload);
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.show();
+              mainWindow.focus();
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err.message }));
+          }
+        });
+        return;
+      }
+
       let filePath = path.join(RENDERER_DIR, cleanPath === '/' ? 'index.html' : cleanPath);
 
       if (!filePath.startsWith(RENDERER_DIR)) {
@@ -65,10 +103,15 @@ function startStaticServer() {
 
 function isAuthOrigin(url) {
   return (
-    url.startsWith('https://accounts.google.com') ||
+    url.startsWith('https://accounts.google.') ||
+    url.startsWith('https://consent.google.') ||
+    url.startsWith('https://myaccount.google.') ||
+    url.startsWith('https://apis.google.com') ||
+    url.startsWith('https://ssl.gstatic.com') ||
     url.startsWith('https://gen-lang-client-0077585065.firebaseapp.com') ||
     url.startsWith('https://www.googleapis.com') ||
     url.startsWith('http://localhost:') ||
+    url.startsWith('http://127.0.0.1:') ||
     url.startsWith('about:blank')
   );
 }
@@ -125,6 +168,28 @@ function createMainWindow() {
 
   mainWindow.loadURL(serverUrl);
 }
+
+ipcMain.handle('oauth:start-google', async () => {
+  if (!serverUrl) throw new Error('Local server is not ready yet.');
+  await shell.openExternal(`${serverUrl}/?desktop_oauth=1`);
+  return { launched: true };
+});
+
+ipcMain.handle('vault:read', async () => {
+  const file = getLocalVaultFile();
+  if (!fs.existsSync(file)) return null;
+  return fs.readFileSync(file, 'utf-8');
+});
+
+ipcMain.handle('vault:write', async (_event, jsonContent) => {
+  const file = getLocalVaultFile();
+  const tmpFile = `${file}.tmp`;
+  fs.writeFileSync(tmpFile, String(jsonContent || '{}'), 'utf-8');
+  fs.renameSync(tmpFile, file);
+  return { ok: true, path: file };
+});
+
+ipcMain.handle('vault:get-path', async () => getLocalVaultDir());
 
 ipcMain.handle('app:save-pdf', async (_event, defaultFilename) => {
   if (!mainWindow) return { canceled: true };

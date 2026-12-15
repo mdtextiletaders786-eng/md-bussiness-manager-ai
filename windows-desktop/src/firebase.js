@@ -3,6 +3,9 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signInWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -50,6 +53,27 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function signInWithGoogleDesktop() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export function signInWithGoogleRedirectDesktop() {
+  return signInWithRedirect(auth, googleProvider);
+}
+
+export function getGoogleRedirectResultDesktop() {
+  return getRedirectResult(auth);
+}
+
+export function extractGoogleOAuthTokens(result) {
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  return {
+    idToken: cred?.idToken || '',
+    accessToken: cred?.accessToken || ''
+  };
+}
+
+export function signInWithGoogleTokensDesktop(idToken, accessToken) {
+  const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+  return signInWithCredential(auth, credential);
 }
 
 export function signInWithEmailDesktop(email, password) {

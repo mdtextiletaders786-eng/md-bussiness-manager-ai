@@ -1,8 +1,12 @@
 import {
+  extractGoogleOAuthTokens,
+  getGoogleRedirectResultDesktop,
   observeAuthState,
   resetPasswordDesktop,
   signInWithEmailDesktop,
   signInWithGoogleDesktop,
+  signInWithGoogleRedirectDesktop,
+  signInWithGoogleTokensDesktop,
   signOutDesktop,
   signUpWithEmailDesktop
 } from './firebase.js';
@@ -19,6 +23,7 @@ import {
 import { t } from './i18n.js';
 import { renderThemedInvoiceHtml } from './invoicePreview.js';
 import {
+  LOCAL_PC_UID,
   addBankAccount,
   adjustStock,
   buildBackupJson,
@@ -40,6 +45,7 @@ import {
   recordCashBankTransfer,
   recordExpense,
   recordPaymentOrReceipt,
+  restoreBusinessFromBackupJson,
   saveInvoiceAtomic,
   saveParty,
   saveProduct,
@@ -48,13 +54,54 @@ import {
   updateInvoiceAtomic,
   updateInvoiceSettings,
   updateLanguagePreference
-} from './repository.js';
+} from './dataClient.js';
 
 const root = document.getElementById('app');
+const MODE_KEY = 'md_desktop_mode';
+const IS_OAUTH_BRIDGE = typeof window !== 'undefined' && window.location.search.includes('desktop_oauth=1');
+
+function getStoredMode() {
+  try { return localStorage.getItem(MODE_KEY) || ''; } catch (_) { return ''; }
+}
+function setStoredMode(mode) {
+  try {
+    if (mode) localStorage.setItem(MODE_KEY, mode);
+    else localStorage.removeItem(MODE_KEY);
+  } catch (_) {}
+}
+function buildLocalPcUser() {
+  return {
+    uid: LOCAL_PC_UID,
+    displayName: 'Business Owner',
+    email: 'Offline PC Vault'
+  };
+}
+
+function formatAuthError(err) {
+  const code = err?.code || '';
+  const msg = err?.message || '';
+  if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+    return 'Email & Password login is not enabled on this server. Please click "Continue Offline on This PC" or "Continue with Google".';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in popup was closed. Please try again or use Offline PC mode.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This address is not authorized for cloud login. Please use "Continue Offline on This PC".';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google. Check internet or use "Continue Offline on This PC".';
+  }
+  return msg || 'Sign-in failed. You can use Offline PC mode anytime.';
+}
 
 const state = {
-  authLoading: true,
-  user: null,
+  authLoading: !IS_OAUTH_BRIDGE && getStoredMode() !== 'local',
+  localModeSelected: getStoredMode() === 'local',
+  oauthWaitingBrowser: false,
+  bridgeStatus: 'ready',
+  bridgeMessage: '',
+  user: getStoredMode() === 'local' ? buildLocalPcUser() : null,
   profile: null,
   businesses: [],
   activeBizId: '',
@@ -172,14 +219,94 @@ async function initUserSession(user) {
   );
 }
 
-observeAuthState((user) => {
-  state.authLoading = false;
-  state.user = user;
-  state.authError = '';
-  state.authBusy = false;
-  initUserSession(user);
+async function sendBridgeTokensToDesktop(result) {
+  const tokens = extractGoogleOAuthTokens(result);
+  if (!tokens.idToken && !tokens.accessToken) {
+    throw new Error('Could not read Google login token. Please try again.');
+  }
+  const res = await fetch('/__oauth_callback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(tokens)
+  });
+  if (!res.ok) throw new Error('Desktop app did not respond.');
+  state.bridgeStatus = 'done';
+  state.bridgeMessage = 'Login successful! Ab aap yeh browser tab band karke MD Business Manager app par wapas ja sakte hain.';
   render();
-});
+}
+
+if (IS_OAUTH_BRIDGE) {
+  (async () => {
+    try {
+      const redir = await getGoogleRedirectResultDesktop();
+      if (redir) {
+        await sendBridgeTokensToDesktop(redir);
+        return;
+      }
+    } catch (e) {
+      state.bridgeStatus = 'error';
+      state.bridgeMessage = formatAuthError(e);
+      render();
+    }
+  })();
+} else {
+  if (typeof window !== 'undefined' && window.mdDesktop?.onGoogleSignInResult) {
+    window.mdDesktop.onGoogleSignInResult(async (payload) => {
+      state.oauthWaitingBrowser = false;
+      if (payload?.error) {
+        state.authBusy = false;
+        state.authError = payload.error;
+        render();
+        return;
+      }
+      if (payload?.idToken || payload?.accessToken) {
+        try {
+          setStoredMode('cloud');
+          state.localModeSelected = false;
+          await signInWithGoogleTokensDesktop(payload.idToken, payload.accessToken);
+        } catch (err) {
+          state.authBusy = false;
+          state.authError = formatAuthError(err);
+          render();
+        }
+      }
+    });
+  }
+
+  if (state.localModeSelected && state.user) {
+    initUserSession(state.user);
+  }
+
+  observeAuthState((user) => {
+    if (user) {
+      state.authLoading = false;
+      state.localModeSelected = false;
+      setStoredMode('cloud');
+      state.user = user;
+      state.authError = '';
+      state.authBusy = false;
+      state.oauthWaitingBrowser = false;
+      initUserSession(user);
+      render();
+      return;
+    }
+    if (state.localModeSelected) {
+      state.authLoading = false;
+      if (!state.user || state.user.uid !== LOCAL_PC_UID) {
+        state.user = buildLocalPcUser();
+        initUserSession(state.user);
+      }
+      render();
+      return;
+    }
+    state.authLoading = false;
+    state.user = null;
+    state.authError = '';
+    state.authBusy = false;
+    initUserSession(null);
+    render();
+  });
+}
 
 async function compressImageToBase64(file, maxWidth = 480) {
   const dataUrl = await new Promise((resolve, reject) => {
@@ -204,6 +331,39 @@ async function compressImageToBase64(file, maxWidth = 480) {
   return out.replace(/^data:image\/\w+;base64,/, '');
 }
 
+function renderOAuthBridgeScreen() {
+  return `
+    <div class="auth-wrapper">
+      <div class="auth-card" style="text-align:center;">
+        <div style="display:flex;justify-content:center;align-items:center;gap:10px;margin-bottom:14px;">
+          <div class="brand-badge">MD</div>
+          <div style="text-align:left;">
+            <div style="font-weight:800;font-size:17px;color:#0f274d;">MD Business Manager</div>
+            <div style="font-size:11.5px;color:#64748b;">Desktop Google Sign-In</div>
+          </div>
+        </div>
+        ${state.bridgeStatus === 'done' ? `
+          <div style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:14px;border-radius:12px;font-size:14px;font-weight:600;">
+            ${escapeHtml(state.bridgeMessage)}
+          </div>
+        ` : `
+          <p style="font-size:13.5px;color:#475569;margin:0 0 16px;">
+            Apne Google Account se login complete karne ke liye neeche button par click karein:
+          </p>
+          <button class="btn btn-primary" id="btn-bridge-google" style="width:100%;height:46px;font-size:15px;" ${state.bridgeStatus === 'busy' ? 'disabled' : ''}>
+            ${state.bridgeStatus === 'busy' ? 'Opening Google...' : 'Sign in with Google'}
+          </button>
+          ${state.bridgeMessage ? `
+            <div style="margin-top:12px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:10px;border-radius:10px;font-size:12.5px;">
+              ${escapeHtml(state.bridgeMessage)}
+            </div>
+          ` : ''}
+        `}
+      </div>
+    </div>
+  `;
+}
+
 function renderAuthScreen() {
   const tr = t(state.lang);
   return `
@@ -222,19 +382,37 @@ function renderAuthScreen() {
 
         <p style="font-size:13px;color:#475569;margin:0 0 14px;">${escapeHtml(tr.tagline)}</p>
 
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:12px;border-radius:12px;margin-bottom:14px;">
+          <button class="btn btn-primary" style="width:100%;height:46px;font-size:14.5px;background:#15803d;border-color:#15803d;" id="btn-offline-pc">
+            Use Offline on This Computer (No Login)
+          </button>
+          <div style="font-size:11.5px;color:#166534;margin-top:7px;">
+            Data sirf aapke computer ke safe folder me save hoga — bina internet aur bina login ke turant chalega.
+          </div>
+        </div>
+
+        <div style="text-align:center;font-size:11.5px;color:#94a3b8;font-weight:700;margin:8px 0 10px;">OR CLOUD ACCOUNT SYNC</div>
+
         <div class="auth-tabs">
           <button id="tab-auth-google" class="${state.authTab === 'google' ? 'active' : ''}">Google Account</button>
           <button id="tab-auth-email" class="${state.authTab === 'email' ? 'active' : ''}">Email &amp; Password</button>
         </div>
 
         ${state.authTab === 'google' ? `
-          <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;flex-direction:column;gap:10px;">
             <button class="btn btn-primary" style="width:100%;height:46px;font-size:14.5px;" id="btn-google-signin" ${state.authBusy ? 'disabled' : ''}>
-              ${state.authBusy ? 'Signing in...' : 'Continue with Google'}
+              ${state.authBusy ? 'Complete login in Browser...' : 'Continue with Google'}
             </button>
-            <div style="font-size:12px;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;padding:10px;border-radius:10px;">
-              Sign in with the <strong>same Google account</strong> used on your Android phone to sync all Businesses, Parties, Stock, Bills, and Reports automatically.
-            </div>
+            ${state.oauthWaitingBrowser ? `
+              <button class="btn btn-outline btn-sm" id="btn-cancel-google">Cancel Google Sign-In</button>
+              <div style="font-size:12px;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;padding:9px;border-radius:10px;">
+                Chrome/Edge browser khula hai — wahan Google login complete karein, app apne aap khul jayega.
+              </div>
+            ` : `
+              <div style="font-size:12px;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;padding:10px;border-radius:10px;">
+                Opens your Windows browser (Chrome/Edge) safely for Google Sign-In to sync cloud data.
+              </div>
+            `}
           </div>
         ` : `
           <form id="email-auth-form" style="display:flex;flex-direction:column;gap:10px;">
@@ -266,7 +444,10 @@ function renderAuthScreen() {
 
         ${state.authError ? `
           <div style="margin-top:12px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:10px;border-radius:10px;font-size:12.5px;">
-            ${escapeHtml(state.authError)}
+            <div>${escapeHtml(state.authError)}</div>
+            <button class="btn btn-primary btn-sm" id="btn-error-offline-pc" style="margin-top:8px;width:100%;background:#15803d;border-color:#15803d;">
+              Open Offline PC Mode Now (No Login)
+            </button>
           </div>
         ` : ''}
       </div>
@@ -1040,6 +1221,9 @@ function renderModal(biz) {
 }
 
 function renderApp() {
+  if (IS_OAUTH_BRIDGE) {
+    return renderOAuthBridgeScreen();
+  }
   if (state.authLoading) {
     return `<div class="auth-wrapper"><div class="auth-card" style="text-align:center;"><h3>Loading MD Business Manager...</h3></div></div>`;
   }
@@ -1084,7 +1268,7 @@ function renderApp() {
           <div class="brand-badge">MD</div>
           <div>
             <div class="brand-title">${escapeHtml(tr.appTitle)}</div>
-            <div class="sync-pill"><span class="sync-dot"></span> ${escapeHtml(tr.syncedLive)}</div>
+            <div class="sync-pill"><span class="sync-dot"></span> ${state.user?.uid === LOCAL_PC_UID ? 'Offline PC Vault' : escapeHtml(tr.syncedLive)}</div>
           </div>
         </div>
 
@@ -1108,8 +1292,10 @@ function renderApp() {
           <div class="sidebar-actions">
             <button id="btn-toggle-lang">${state.lang === 'hi' ? 'EN' : 'हिंदी'}</button>
             <button id="btn-export-backup">Backup</button>
-            <button id="btn-sign-out">${escapeHtml(tr.signOut)}</button>
+            ${state.user?.uid === LOCAL_PC_UID ? `<button id="btn-import-backup">Restore</button>` : ''}
+            <button id="btn-sign-out">${state.user?.uid === LOCAL_PC_UID ? 'Switch Mode' : escapeHtml(tr.signOut)}</button>
           </div>
+          <input type="file" id="input-import-backup" accept=".json,application/json" style="display:none;" />
         </div>
       </aside>
 
@@ -1202,6 +1388,36 @@ function openEditInvoiceModal(inv) {
 }
 
 function bindEvents() {
+  document.getElementById('btn-bridge-google')?.addEventListener('click', async () => {
+    state.bridgeStatus = 'busy';
+    state.bridgeMessage = '';
+    render();
+    try {
+      const res = await signInWithGoogleDesktop();
+      await sendBridgeTokensToDesktop(res);
+    } catch (e) {
+      if (e?.code === 'auth/popup-blocked') {
+        await signInWithGoogleRedirectDesktop();
+        return;
+      }
+      state.bridgeStatus = 'error';
+      state.bridgeMessage = formatAuthError(e);
+      render();
+    }
+  });
+  const activateOfflinePc = () => {
+    setStoredMode('local');
+    state.localModeSelected = true;
+    state.authLoading = false;
+    state.authError = '';
+    state.authBusy = false;
+    state.oauthWaitingBrowser = false;
+    state.user = buildLocalPcUser();
+    initUserSession(state.user);
+    render();
+  };
+  document.getElementById('btn-offline-pc')?.addEventListener('click', activateOfflinePc);
+  document.getElementById('btn-error-offline-pc')?.addEventListener('click', activateOfflinePc);
   document.getElementById('btn-auth-lang')?.addEventListener('click', () => {
     state.lang = state.lang === 'hi' ? 'en' : 'hi';
     render();
@@ -1212,12 +1428,33 @@ function bindEvents() {
   document.getElementById('tab-auth-email')?.addEventListener('click', () => {
     state.authTab = 'email'; state.authError = ''; render();
   });
+  document.getElementById('btn-cancel-google')?.addEventListener('click', () => {
+    state.authBusy = false;
+    state.oauthWaitingBrowser = false;
+    state.authError = '';
+    render();
+  });
   document.getElementById('btn-google-signin')?.addEventListener('click', async () => {
-    state.authBusy = true; state.authError = ''; render();
+    state.authBusy = true;
+    state.authError = '';
+    if (window.mdDesktop?.startGoogleSignIn) {
+      state.oauthWaitingBrowser = true;
+      render();
+      try {
+        await window.mdDesktop.startGoogleSignIn();
+      } catch (e) {
+        state.authError = formatAuthError(e);
+        state.authBusy = false;
+        state.oauthWaitingBrowser = false;
+        render();
+      }
+      return;
+    }
+    render();
     try {
       await signInWithGoogleDesktop();
     } catch (e) {
-      state.authError = e?.message || 'Google Sign-In failed.';
+      state.authError = formatAuthError(e);
       state.authBusy = false;
       render();
     }
@@ -1236,7 +1473,7 @@ function bindEvents() {
       await resetPasswordDesktop(email);
       showToast('Password reset email sent!');
     } catch (err) {
-      state.authError = err?.message || 'Unable to send reset email.';
+      state.authError = formatAuthError(err);
       render();
     }
   });
@@ -1250,7 +1487,7 @@ function bindEvents() {
       if (state.authMode === 'signup') await signUpWithEmailDesktop(name, email, pwd);
       else await signInWithEmailDesktop(email, pwd);
     } catch (err) {
-      state.authError = err?.message || 'Authentication failed.';
+      state.authError = formatAuthError(err);
       state.authBusy = false;
       render();
     }
@@ -1298,7 +1535,18 @@ function bindEvents() {
     render();
     await updateLanguagePreference(state.user.uid, next);
   });
-  document.getElementById('btn-sign-out')?.addEventListener('click', () => signOutDesktop());
+  document.getElementById('btn-sign-out')?.addEventListener('click', async () => {
+    if (state.user?.uid === LOCAL_PC_UID) {
+      setStoredMode('');
+      state.localModeSelected = false;
+      state.user = null;
+      initUserSession(null);
+      render();
+      return;
+    }
+    setStoredMode('');
+    await signOutDesktop();
+  });
   document.getElementById('btn-export-backup')?.addEventListener('click', async () => {
     const biz = getActiveBusiness();
     const json = buildBackupJson({
@@ -1319,6 +1567,24 @@ function bindEvents() {
       a.download = 'md_business_backup.json';
       a.click();
     }
+  });
+  document.getElementById('btn-import-backup')?.addEventListener('click', () => {
+    document.getElementById('input-import-backup')?.click();
+  });
+  document.getElementById('input-import-backup')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const bizId = await restoreBusinessFromBackupJson(state.user.uid, text);
+      state.activeBizId = bizId;
+      state.route = 'dashboard';
+      subscribeBusinessCollections(state.user.uid, bizId);
+      showToast('Backup restored into Offline PC Vault!');
+    } catch (err) {
+      showToast(err?.message || 'Backup restore failed.');
+    }
+    e.target.value = '';
   });
 
   document.getElementById('btn-top-sale')?.addEventListener('click', () => openCreateInvoiceModal('SALE'));
